@@ -1,0 +1,599 @@
+mod credentials;
+mod progress;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use afc::{
+    AlwaysApprove, ApprovalGate, CharterAuthorityMode, CharterReceiptRef, CharterSpec,
+    CodeSpaceRunner, EventSink, FixtureAdapter, FixtureTurn, GeminiConfig,
+    GeminiGenerateContentAdapter, JsonRunStore, ModelClient, NoopEventSink, OpenAiConfig,
+    OpenAiResponsesAdapter, PromptApprovalGate, ReasoningEffort, RunState, SecretRedactor,
+    TurnItem, validate_gemini_model_name,
+};
+use clap::{Parser, Subcommand, ValueEnum};
+use credentials::{
+    CredentialOptions, CredentialProvider, DEFAULT_KEYCHAIN_SERVICE, build_active_secret_redactor,
+    resolve_provider_credential,
+};
+use progress::ProgressSink;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "afc",
+    version,
+    about = "Always Factory Coding (AFC) reference CLI"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum ProviderArg {
+    /// OpenAI Responses API (OPENAI_API_KEY env var, or read-only macOS Keychain fallback)
+    Openai,
+    /// Google Gemini generateContent API (GEMINI_API_KEY/GOOGLE_API_KEY env var, or macOS Keychain fallback)
+    Gemini,
+}
+
+impl From<ProviderArg> for CredentialProvider {
+    fn from(value: ProviderArg) -> Self {
+        match value {
+            ProviderArg::Openai => Self::Openai,
+            ProviderArg::Gemini => Self::Gemini,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum EffortArg {
+    Low,
+    Medium,
+    High,
+}
+
+impl From<EffortArg> for ReasoningEffort {
+    fn from(value: EffortArg) -> Self {
+        match value {
+            EffortArg::Low => Self::Low,
+            EffortArg::Medium => Self::Medium,
+            EffortArg::High => Self::High,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Run a live bounded `code` space task against an explicit OpenAI or Gemini model.
+    ///
+    /// Credentials are resolved env-first (`OPENAI_API_KEY` for `openai`, `GEMINI_API_KEY`
+    /// then `GOOGLE_API_KEY` for `gemini`) with an optional read-only macOS Keychain fallback
+    /// (service `afc` by default; disable with `--no-keychain`). Active credentials are
+    /// automatically registered with secret redaction. Commands require interactive approval
+    /// unless `--yes` is passed.
+    Run {
+        /// Explicit model provider (`openai` or `gemini`; no silent fallback).
+        #[arg(long, value_enum)]
+        provider: ProviderArg,
+        /// Explicit model identifier (never silently substituted).
+        #[arg(long)]
+        model: String,
+        /// Explicit reasoning effort level (defaults to `medium`; use `--no-effort` to omit).
+        #[arg(long, value_enum, default_value_t = EffortArg::Medium, conflicts_with = "no_effort")]
+        effort: EffortArg,
+        /// Omit `reasoning_effort` from outbound model requests.
+        #[arg(long)]
+        no_effort: bool,
+        /// Workspace directory rooted for command execution and ancestor `AGENTS.md` discovery.
+        #[arg(short = 'C', long, default_value = ".")]
+        cwd: PathBuf,
+        /// Maximum number of agent turns before stopping.
+        #[arg(long, default_value_t = 20)]
+        max_steps: u32,
+        /// Optional maximum output token limit per model turn.
+        #[arg(long)]
+        max_output_tokens: Option<u32>,
+        /// Per-turn HTTP request timeout in seconds (must be >= 1).
+        #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..))]
+        timeout_secs: u64,
+        /// Optional endpoint override (validated strictly by the provider's EndpointPolicy).
+        #[arg(long)]
+        endpoint: Option<String>,
+        /// Optional JSON `CharterSpec` file path; defaults to a neutral OSS charter permitting `--model`.
+        #[arg(long)]
+        charter: Option<PathBuf>,
+        /// Optional directory where the durable JSON run snapshot and JSONL event log are saved.
+        #[arg(long)]
+        output_dir: Option<PathBuf>,
+        /// macOS Keychain service name used when env vars are unset (read-only lookup).
+        #[arg(long, default_value = DEFAULT_KEYCHAIN_SERVICE)]
+        keychain_service: String,
+        /// Disable macOS Keychain credential fallback (require environment variables only).
+        #[arg(long)]
+        no_keychain: bool,
+        /// Auto-approve proposed shell commands (skips interactive terminal approval prompt).
+        #[arg(long)]
+        yes: bool,
+        /// Emit machine-readable JSON output instead of human-readable text.
+        #[arg(long)]
+        json: bool,
+        /// Task prompt for the bounded `code` space agent.
+        task: String,
+    },
+    /// Run a complete 100% offline fixture `code` space demo in a temporary directory.
+    ///
+    /// Executes a real shell command in a temp workspace, redacts a synthetic secret,
+    /// calls structured `finish`, and prints the summary and receipts (zero live model calls).
+    Demo {
+        /// Optional directory where the durable JSON run snapshot and JSONL event log are saved.
+        #[arg(long)]
+        output_dir: Option<PathBuf>,
+        /// Emit machine-readable JSON output instead of human-readable text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect a persisted AFC `RunState` JSON snapshot file.
+    Inspect {
+        /// Path to the persisted `<run_id>.json` snapshot file.
+        run_file: PathBuf,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn default_live_charter(model: &str) -> CharterSpec {
+    let mut traits = BTreeMap::new();
+    traits.insert(
+        "verification".to_string(),
+        "Verify concrete command output before calling finish.".to_string(),
+    );
+    CharterSpec {
+        id: "afc-default-oss-charter".to_string(),
+        revision: "0.1.0".to_string(),
+        identity:
+            "You are a disciplined software engineering assistant operating inside the AFC bounded code space."
+                .to_string(),
+        principles: vec![
+            "Keep changes minimal, explicit, and verifiable.".to_string(),
+            "Never fabricate command output or verification results.".to_string(),
+            "Never expose secrets in command output, summaries, or persisted artifacts.".to_string(),
+        ],
+        traits,
+        coding_guidance: vec![
+            "Run commands only within the assigned workspace and respect operator approval."
+                .to_string(),
+        ],
+        allowed_models: vec![model.to_string()],
+        metadata: BTreeMap::new(),
+    }
+}
+
+fn load_charter(path: Option<&Path>, model: &str) -> Result<CharterSpec, String> {
+    let Some(path) = path else {
+        return Ok(default_live_charter(model));
+    };
+    let text = std::fs::read_to_string(path)
+        .map_err(|err| format!("failed to read charter file {}: {err}", path.display()))?;
+    let spec: CharterSpec = serde_json::from_str(&text)
+        .map_err(|err| format!("failed to parse charter JSON {}: {err}", path.display()))?;
+    spec.validate()
+        .map_err(|err| format!("invalid charter {}: {err}", path.display()))?;
+    Ok(spec)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_live(
+    provider: ProviderArg,
+    model: String,
+    effort: Option<ReasoningEffort>,
+    cwd: PathBuf,
+    max_steps: u32,
+    max_output_tokens: Option<u32>,
+    timeout_secs: u64,
+    endpoint: Option<String>,
+    charter_path: Option<PathBuf>,
+    output_dir: Option<PathBuf>,
+    keychain_service: String,
+    no_keychain: bool,
+    yes: bool,
+    json_output: bool,
+    task: String,
+) -> Result<(), String> {
+    let model = model.trim().to_string();
+    if model.is_empty() {
+        return Err("--model must be a non-empty model identifier".to_string());
+    }
+    if task.trim().is_empty() {
+        return Err("task prompt must be non-empty".to_string());
+    }
+    if !cwd.is_dir() {
+        return Err(format!(
+            "workspace directory '{}' does not exist or is not a directory",
+            cwd.display()
+        ));
+    }
+
+    let cred_options = CredentialOptions {
+        keychain_service,
+        use_keychain: !no_keychain,
+    };
+    let resolved_cred = resolve_provider_credential(provider.into(), &cred_options)?;
+    let api_key = resolved_cred.secret;
+    let redactor = build_active_secret_redactor(&api_key);
+    let charter = load_charter(charter_path.as_deref(), &model)?;
+    if !charter.permits_model(&model) {
+        return Err(format!(
+            "model '{model}' is not permitted by charter '{}' revision '{}'",
+            charter.id, charter.revision
+        ));
+    }
+
+    let timeout = Duration::from_secs(timeout_secs);
+    let model_client: Arc<dyn ModelClient> = match provider {
+        ProviderArg::Openai => {
+            let mut cfg = OpenAiConfig::new(&api_key).with_timeout(timeout);
+            if let Some(ep) = endpoint {
+                cfg = cfg.with_endpoint(ep);
+            }
+            if let Some(tokens) = max_output_tokens {
+                cfg = cfg.with_default_max_output_tokens(tokens);
+            }
+            let adapter = OpenAiResponsesAdapter::new(cfg)
+                .map_err(|err| format!("invalid OpenAI adapter configuration: {err}"))?;
+            Arc::new(adapter)
+        }
+        ProviderArg::Gemini => {
+            validate_gemini_model_name(&model)
+                .map_err(|err| format!("invalid Gemini model name: {err}"))?;
+            let mut cfg = GeminiConfig::new(&api_key).with_timeout(timeout);
+            if let Some(ep) = endpoint {
+                cfg = cfg.with_endpoint(ep);
+            }
+            if let Some(tokens) = max_output_tokens {
+                cfg = cfg.with_default_max_output_tokens(tokens);
+            }
+            let adapter = GeminiGenerateContentAdapter::new(cfg)
+                .map_err(|err| format!("invalid Gemini adapter configuration: {err}"))?;
+            // Validate concrete model endpoint up front so invalid URLs fail closed before run start.
+            adapter
+                .endpoint_for_model(&model)
+                .map_err(|err| format!("invalid Gemini endpoint configuration: {err}"))?;
+            Arc::new(adapter)
+        }
+    };
+
+    let approval: Arc<dyn ApprovalGate> = if yes {
+        Arc::new(AlwaysApprove)
+    } else {
+        Arc::new(PromptApprovalGate::stdio().with_redactor(redactor.clone()))
+    };
+
+    let event_sink: Arc<dyn EventSink> = if json_output {
+        Arc::new(NoopEventSink)
+    } else {
+        Arc::new(ProgressSink::stderr(&model, effort, redactor.clone()))
+    };
+
+    let mut runner = CodeSpaceRunner::new(&cwd, &model, model_client, approval)
+        .with_charter(charter, CharterAuthorityMode::ClientBundled)
+        .with_redactor(redactor.clone())
+        .with_event_sink(event_sink)
+        .with_max_steps(max_steps);
+
+    if let Some(tokens) = max_output_tokens {
+        runner = runner.with_max_output_tokens(tokens);
+    }
+    if let Some(eff) = effort {
+        runner = runner.with_reasoning_effort(eff);
+    }
+
+    let persisted_store = if let Some(dir) = &output_dir {
+        std::fs::create_dir_all(dir)
+            .map_err(|err| format!("failed to create output dir {}: {err}", dir.display()))?;
+        let store = Arc::new(JsonRunStore::with_redactor(dir, redactor.clone()));
+        runner = runner.with_store(store.clone());
+        Some(store)
+    } else {
+        None
+    };
+
+    let state = runner
+        .run(task)
+        .await
+        .map_err(|err| format!("afc run failed: {}", redactor.redact(&err.to_string())))?;
+
+    if json_output {
+        let out = serde_json::to_string_pretty(&state)
+            .map_err(|err| format!("failed to serialize run state: {err}"))?;
+        println!("{}", redactor.redact(&out));
+    } else {
+        print_run_summary(
+            &state,
+            persisted_store.map(|store| store.snapshot_path(&state.id)),
+            Some(&redactor),
+        );
+    }
+
+    Ok(())
+}
+
+fn demo_charter() -> CharterSpec {
+    let mut traits = BTreeMap::new();
+    traits.insert(
+        "verification".to_string(),
+        "Verify concrete command output before calling finish.".to_string(),
+    );
+    CharterSpec {
+        id: "afc-demo-charter".to_string(),
+        revision: "0.1.0-demo".to_string(),
+        identity:
+            "You are an offline reference coding agent running inside the AFC bounded code space."
+                .to_string(),
+        principles: vec![
+            "Keep changes minimal and verifiable.".to_string(),
+            "Never expose active secrets in observations or summaries.".to_string(),
+        ],
+        traits,
+        coding_guidance: vec!["Run commands only within the assigned workspace.".to_string()],
+        allowed_models: vec!["afc-fixture-v1".to_string()],
+        metadata: BTreeMap::new(),
+    }
+}
+
+async fn run_demo(output_dir: Option<PathBuf>, json_output: bool) -> Result<(), String> {
+    let temp_workspace =
+        tempfile::tempdir().map_err(|err| format!("failed to create temp workspace: {err}"))?;
+    let ws_path = temp_workspace.path();
+
+    // Seed an ancestor AGENTS.md so the 3-channel prompt loads project instructions.
+    std::fs::write(
+        ws_path.join("AGENTS.md"),
+        "# Demo Workspace Instructions\nVerify every created file before finishing.\n",
+    )
+    .map_err(|err| format!("failed to seed AGENTS.md: {err}"))?;
+
+    // Register a synthetic secret value for active-secret redaction proof and place it
+    // in a temporary fixture file so the command never embeds the raw secret in its text.
+    let fake_secret = "demo_secret_token_9f8e7d6c5b4a3210";
+    std::fs::write(ws_path.join(".demo-fixture-secret"), fake_secret)
+        .map_err(|err| format!("failed to seed synthetic secret fixture: {err}"))?;
+    let redactor = SecretRedactor::with_secrets([fake_secret]);
+
+    let charter = demo_charter();
+    let receipt = charter.receipt();
+
+    let adapter = Arc::new(
+        FixtureAdapter::new([
+            FixtureTurn::exec(
+                "demo_call_1",
+                "printf 'hello from afc\\n' > artifact.txt && printf 'secret=' && cat .demo-fixture-secret && printf '\\n' && cat artifact.txt",
+            ),
+            FixtureTurn::finish(
+                "demo_call_2",
+                "Created artifact.txt in the temporary workspace and confirmed secret redaction.",
+                "Executed shell command creating artifact.txt, verified its contents ('hello from afc'), and confirmed active secret output was redacted.",
+                vec!["artifact.txt".to_string()],
+            ),
+        ])
+        .with_charter_receipt(CharterReceiptRef {
+            id: receipt.id.clone(),
+            revision: receipt.revision.clone(),
+            sha256: Some(receipt.sha256.clone()),
+        }),
+    );
+
+    let store_dir = match &output_dir {
+        Some(dir) => {
+            std::fs::create_dir_all(dir)
+                .map_err(|err| format!("failed to create output dir {}: {err}", dir.display()))?;
+            dir.clone()
+        }
+        None => ws_path.join(".afc-runs"),
+    };
+    let store = Arc::new(JsonRunStore::with_redactor(&store_dir, redactor.clone()));
+
+    let runner = CodeSpaceRunner::new(ws_path, "afc-fixture-v1", adapter, Arc::new(AlwaysApprove))
+        .with_charter(charter, CharterAuthorityMode::ClientBundled)
+        .with_redactor(redactor.clone())
+        .with_store(store.clone())
+        .with_reasoning_effort(ReasoningEffort::Medium)
+        .with_run_id("afc-demo-run");
+
+    let state = runner
+        .run("Create artifact.txt, test secret redaction, and submit structured finish.")
+        .await
+        .map_err(|err| format!("demo run failed: {err}"))?;
+
+    // Verify secret never leaked into persisted state or observations.
+    let serialized = serde_json::to_string(&state).unwrap_or_default();
+    if serialized.contains(fake_secret) {
+        return Err("redaction invariant violated: synthetic secret appeared in RunState".into());
+    }
+
+    if json_output {
+        let out = serde_json::to_string_pretty(&state)
+            .map_err(|err| format!("failed to serialize run state: {err}"))?;
+        println!("{}", redactor.redact(&out));
+    } else {
+        print_run_summary(
+            &state,
+            output_dir.as_ref().map(|_| store.snapshot_path(&state.id)),
+            Some(&redactor),
+        );
+    }
+
+    Ok(())
+}
+
+async fn run_inspect(run_file: PathBuf, json_output: bool) -> Result<(), String> {
+    let state = JsonRunStore::load_snapshot_from_path(&run_file)
+        .await
+        .map_err(|err| format!("failed to load run snapshot {}: {err}", run_file.display()))?;
+
+    if json_output {
+        let out = serde_json::to_string_pretty(&state)
+            .map_err(|err| format!("failed to serialize run state: {err}"))?;
+        println!("{out}");
+    } else {
+        print_run_summary(&state, Some(run_file), None);
+    }
+
+    Ok(())
+}
+
+fn print_run_summary(
+    state: &RunState,
+    persisted_path: Option<PathBuf>,
+    redactor: Option<&SecretRedactor>,
+) {
+    let scrub = |text: &str| match redactor {
+        Some(r) => r.redact(text),
+        None => text.to_string(),
+    };
+
+    println!("AFC Run Summary");
+    println!("  run_id:           {}", state.id);
+    println!("  status:           {:?}", state.status);
+    println!("  model:            {}", state.model);
+    if let Some(effort) = state.reasoning_effort {
+        println!("  reasoning_effort: {effort}");
+    }
+    println!("  steps:            {}", state.steps);
+    println!(
+        "  channels:         charter={} protocol=present project_context={}",
+        if state.channels.charter.is_some() {
+            "present"
+        } else {
+            "server-resolved"
+        },
+        if state.channels.project_context.is_some() {
+            "present"
+        } else {
+            "none"
+        }
+    );
+
+    if let Some(c) = &state.charter_receipt {
+        println!(
+            "  charter:          {}@{} (sha256={}) [client-bundled]",
+            c.id,
+            c.revision,
+            c.sha256.as_deref().unwrap_or("<none>")
+        );
+    }
+
+    if let Some(path) = persisted_path {
+        println!("  snapshot:         {}", path.display());
+    }
+
+    // Show redacted tool observations if present.
+    for item in &state.items {
+        if let TurnItem::ToolResult { call_id, output } = item
+            && let Some(obs_text) = output.get("output").and_then(|v| v.as_str())
+        {
+            let compact = scrub(obs_text).trim().replace('\n', " | ");
+            println!("  observation[{call_id}]: {compact}");
+        }
+    }
+
+    if let Some(finish) = &state.finish {
+        println!("Finish");
+        println!("  summary:          {}", scrub(&finish.summary));
+        println!("  verification:     {}", scrub(&finish.verification));
+        if !finish.changed_files.is_empty() {
+            let files: Vec<String> = finish.changed_files.iter().map(|f| scrub(f)).collect();
+            println!("  changed_files:    {}", files.join(", "));
+        }
+    }
+
+    if let Some(err) = &state.error {
+        println!("Error");
+        println!("  message:          {}", scrub(err));
+    }
+
+    println!("Receipts ({})", state.receipts.len());
+    for receipt in &state.receipts {
+        let charter_str = match &receipt.charter_receipt {
+            Some(c) => format!(
+                "{}@{} (sha256={})",
+                c.id,
+                c.revision,
+                c.sha256.as_deref().unwrap_or("<none>")
+            ),
+            None => "<none>".to_string(),
+        };
+        let usage_str = match &receipt.usage {
+            Some(u) => format!("in={} out={}", u.input_tokens, u.output_tokens),
+            None => "n/a".to_string(),
+        };
+        println!(
+            "  step {}: model={} provider={} stop={:?} usage=[{}] charter={}",
+            receipt.step,
+            receipt.model,
+            receipt.provider.as_deref().unwrap_or("unknown"),
+            receipt.stop_reason,
+            usage_str,
+            charter_str
+        );
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let result = match cli.command {
+        Commands::Run {
+            provider,
+            model,
+            effort,
+            no_effort,
+            cwd,
+            max_steps,
+            max_output_tokens,
+            timeout_secs,
+            endpoint,
+            charter,
+            output_dir,
+            keychain_service,
+            no_keychain,
+            yes,
+            json,
+            task,
+        } => {
+            let resolved_effort = if no_effort { None } else { Some(effort.into()) };
+            run_live(
+                provider,
+                model,
+                resolved_effort,
+                cwd,
+                max_steps,
+                max_output_tokens,
+                timeout_secs,
+                endpoint,
+                charter,
+                output_dir,
+                keychain_service,
+                no_keychain,
+                yes,
+                json,
+                task,
+            )
+            .await
+        }
+        Commands::Demo { output_dir, json } => run_demo(output_dir, json).await,
+        Commands::Inspect { run_file, json } => run_inspect(run_file, json).await,
+    };
+
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
