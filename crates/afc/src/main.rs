@@ -10,9 +10,10 @@ use std::time::Duration;
 use afc::{
     AlwaysApprove, ApprovalGate, CharterAuthorityMode, CharterReceiptRef, CharterSpec,
     CodeSpaceRunner, EventSink, FixtureAdapter, FixtureTurn, GeminiConfig,
-    GeminiGenerateContentAdapter, JsonRunStore, ModelClient, NoopEventSink, OpenAiConfig,
-    OpenAiResponsesAdapter, PromptApprovalGate, ReasoningEffort, RetryModelClient, RetryPolicy,
-    RunState, SecretRedactor, TurnItem, validate_gemini_model_name,
+    GeminiGenerateContentAdapter, JsonRunStore, ModelClient, ModelCommandReviewer,
+    ModelReviewerConfig, NoopEventSink, OpenAiConfig, OpenAiResponsesAdapter, PromptApprovalGate,
+    ReasoningEffort, RetryModelClient, RetryPolicy, ReviewerProvider, RunState, SecretRedactor,
+    TurnItem, validate_gemini_model_name,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use credentials::{
@@ -66,6 +67,8 @@ impl From<EffortArg> for ReasoningEffort {
     }
 }
 
+// Clap stores the run configuration inline; no long-lived enum instances.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Run a live bounded `code` space task against an explicit OpenAI or Gemini model.
@@ -88,6 +91,18 @@ enum Commands {
         /// Omit `reasoning_effort` from outbound model requests.
         #[arg(long)]
         no_effort: bool,
+        /// Independent advisory auditor provider (never grants execution authority).
+        #[arg(long, value_enum, requires = "reviewer_model")]
+        reviewer_provider: Option<ProviderArg>,
+        /// Explicit advisory auditor model.
+        #[arg(long, requires = "reviewer_provider")]
+        reviewer_model: Option<String>,
+        /// Auditor effort; inherits primary effort when omitted.
+        #[arg(long, value_enum, requires_all = ["reviewer_provider", "reviewer_model"])]
+        reviewer_effort: Option<EffortArg>,
+        /// Auditor endpoint override validated by provider policy.
+        #[arg(long, requires_all = ["reviewer_provider", "reviewer_model"])]
+        reviewer_endpoint: Option<String>,
         /// Workspace directory rooted for command execution and ancestor `AGENTS.md` discovery.
         #[arg(short = 'C', long, default_value = ".")]
         cwd: PathBuf,
@@ -200,6 +215,10 @@ async fn run_live(
     timeout_secs: u64,
     retries: u32,
     endpoint: Option<String>,
+    reviewer_provider: Option<ProviderArg>,
+    reviewer_model: Option<String>,
+    reviewer_effort: Option<EffortArg>,
+    reviewer_endpoint: Option<String>,
     charter_path: Option<PathBuf>,
     output_dir: Option<PathBuf>,
     keychain_service: String,
@@ -228,7 +247,7 @@ async fn run_live(
     };
     let resolved_cred = resolve_provider_credential(provider.into(), &cred_options)?;
     let api_key = resolved_cred.secret;
-    let redactor = build_active_secret_redactor(&api_key);
+    let mut redactor = build_active_secret_redactor(&api_key);
     let charter = load_charter(charter_path.as_deref(), &model)?;
     if !charter.permits_model(&model) {
         return Err(format!(
@@ -236,6 +255,42 @@ async fn run_live(
             charter.id, charter.revision
         ));
     }
+
+    let reviewer = if let (Some(provider), Some(model)) = (reviewer_provider, reviewer_model) {
+        let credential = resolve_provider_credential(provider.into(), &cred_options)?;
+        redactor.register_secret(credential.secret.clone());
+        let provider = match provider {
+            ProviderArg::Openai => ReviewerProvider::Openai,
+            ProviderArg::Gemini => ReviewerProvider::Gemini,
+        };
+        let mut config = ModelReviewerConfig::new(provider, model, credential.secret);
+        config.effort = reviewer_effort.map(Into::into).or(effort);
+        config.timeout = Duration::from_secs(timeout_secs);
+        config.retries = RetryPolicy::new(retries);
+        if let Some(endpoint) = reviewer_endpoint {
+            config.endpoint = endpoint;
+        }
+        let reviewer = ModelCommandReviewer::new(
+            config,
+            charter.clone(),
+            cwd.to_string_lossy(),
+            redactor.clone(),
+        )
+        .map_err(|e| {
+            format!(
+                "invalid reviewer configuration: {}",
+                redactor.redact(&e.to_string())
+            )
+        })?;
+        let reviewer = if json_output {
+            reviewer
+        } else {
+            reviewer.with_observer(|line| eprintln!("{line}"))
+        };
+        Some(Arc::new(reviewer))
+    } else {
+        None
+    };
 
     let timeout = Duration::from_secs(timeout_secs);
     let model_client: Arc<dyn ModelClient> = match provider {
@@ -299,6 +354,9 @@ async fn run_live(
         .with_event_sink(event_sink)
         .with_max_steps(max_steps);
 
+    if let Some(reviewer) = reviewer {
+        runner = runner.with_reviewer(reviewer);
+    }
     if let Some(tokens) = max_output_tokens {
         runner = runner.with_max_output_tokens(tokens);
     }
@@ -530,6 +588,17 @@ fn print_run_summary(
         println!("  message:          {}", scrub(err));
     }
 
+    if !state.reviews.is_empty() {
+        println!("Reviews ({})", state.reviews.len());
+        for recorded in &state.reviews {
+            println!(
+                "  step {}: [{:?}] {} (advisory)",
+                recorded.step,
+                recorded.review.verdict,
+                scrub(&recorded.review.reason)
+            );
+        }
+    }
     println!("Receipts ({})", state.receipts.len());
     for receipt in &state.receipts {
         let charter_str = match &receipt.charter_receipt {
@@ -566,6 +635,10 @@ async fn main() -> ExitCode {
             model,
             effort,
             no_effort,
+            reviewer_provider,
+            reviewer_model,
+            reviewer_effort,
+            reviewer_endpoint,
             cwd,
             max_steps,
             max_output_tokens,
@@ -591,6 +664,10 @@ async fn main() -> ExitCode {
                 timeout_secs,
                 retries,
                 endpoint,
+                reviewer_provider,
+                reviewer_model,
+                reviewer_effort,
+                reviewer_endpoint,
                 charter,
                 output_dir,
                 keychain_service,
