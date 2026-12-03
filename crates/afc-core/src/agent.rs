@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use async_trait::async_trait;
 use serde_json::json;
@@ -124,6 +125,16 @@ pub trait ModelClient: Send + Sync {
 pub trait CommandExecutor: Send + Sync {
     /// Executes a single shell command and returns a redacted, bounded [`Observation`].
     async fn execute(&self, command: &str) -> AfcResult<Observation>;
+
+    /// Executes with an optional timeout; existing executors may use their default.
+    async fn execute_with_timeout(
+        &self,
+        command: &str,
+        timeout_secs: Option<u64>,
+    ) -> AfcResult<Observation> {
+        let _ = timeout_secs;
+        self.execute(command).await
+    }
 }
 
 /// Explicit execution authority gate.
@@ -299,6 +310,7 @@ pub struct AgentEffects {
 /// - Handles `CodeToolCall::Finish` without spawning a shell or invoking `CommandExecutor`.
 /// - Treats `AdvisoryReviewer` strictly as advisory — `ApprovalGate` always owns execution authority.
 pub async fn run_code_agent(options: AgentOptions, effects: &AgentEffects) -> AfcResult<RunState> {
+    let run_started = Instant::now();
     if options.max_steps == 0 {
         return Err(AfcError::InvalidProtocol(
             "max_steps must be at least 1".to_string(),
@@ -517,7 +529,10 @@ pub async fn run_code_agent(options: AgentOptions, effects: &AgentEffects) -> Af
                     state.status = RunStatus::Completed;
                     break;
                 }
-                CodeToolCall::Exec { command } => {
+                CodeToolCall::Exec {
+                    command,
+                    timeout_secs,
+                } => {
                     if let Err(AfcError::Cancelled(msg)) = control.checkpoint().await {
                         state.status = RunStatus::Cancelled;
                         state.error = Some(msg);
@@ -624,7 +639,11 @@ pub async fn run_code_agent(options: AgentOptions, effects: &AgentEffects) -> Af
                         break;
                     }
 
-                    let observation = match effects.executor.execute(&command).await {
+                    let observation = match effects
+                        .executor
+                        .execute_with_timeout(&command, timeout_secs)
+                        .await
+                    {
                         Ok(obs) => obs,
                         Err(AfcError::Cancelled(msg)) => {
                             state.status = RunStatus::Cancelled;
@@ -637,9 +656,24 @@ pub async fn run_code_agent(options: AgentOptions, effects: &AgentEffects) -> Af
                         }
                     };
 
-                    let output_value = serde_json::to_value(&observation).map_err(|err| {
+                    let mut output_value = serde_json::to_value(&observation).map_err(|err| {
                         AfcError::InvalidProtocol(format!("failed to serialize observation: {err}"))
                     })?;
+                    let (cum_in, cum_out) = state
+                        .receipts
+                        .iter()
+                        .filter_map(|r| r.usage.as_ref())
+                        .fold((0u64, 0u64), |(i, o), usage| {
+                            (
+                                i.saturating_add(usage.input_tokens),
+                                o.saturating_add(usage.output_tokens),
+                            )
+                        });
+                    output_value["meter"] = json!({
+                        "step": state.steps, "max_steps": options.max_steps,
+                        "input_tokens": cum_in, "output_tokens": cum_out,
+                        "elapsed_secs": run_started.elapsed().as_secs()
+                    });
                     state.items.push(TurnItem::ToolResult {
                         call_id: call.call_id.clone(),
                         output: output_value,

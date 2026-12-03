@@ -533,6 +533,11 @@ fn try_redact_key_value_at(input: &str, start: usize) -> Option<(String, usize)>
         pos += 1;
     }
     let has_explicit_sep = if pos < bytes.len() && (bytes[pos] == b'=' || bytes[pos] == b':') {
+        // Uppercase PASS: is a test-status prefix, not a credential assignment.
+        // Exact registered secrets have already been scrubbed in the first pass.
+        if key == "PASS" && bytes[pos] == b':' {
+            return None;
+        }
         // Do not treat Rust/C++ scope resolution (`credentials::tests::...`) as a key:value separator.
         if bytes[pos] == b':' && pos + 1 < bytes.len() && bytes[pos + 1] == b':' {
             return None;

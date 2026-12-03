@@ -31,6 +31,9 @@ use crate::redact::{DEFAULT_MAX_OUTPUT_BYTES, SecretRedactor, is_secret_env_name
 /// Default wall-clock timeout per `exec` command invocation.
 pub const DEFAULT_EXEC_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Default operator ceiling for model-requested command timeouts.
+pub const DEFAULT_MAX_EXEC_TIMEOUT: Duration = Duration::from_secs(1800);
+
 /// Exit code reported when a command is terminated due to timeout.
 pub const TIMEOUT_EXIT_CODE: i32 = 124;
 
@@ -68,8 +71,10 @@ pub struct Observation {
 pub struct ShellExecutorConfig {
     /// Workspace working directory passed to `/bin/bash -c`.
     pub cwd: PathBuf,
-    /// Maximum wall-clock runtime per command.
+    /// Default wall-clock runtime when no per-command timeout is requested.
     pub timeout: Duration,
+    /// Operator ceiling for model-requested timeouts.
+    pub max_timeout: Duration,
     /// Maximum UTF-8 byte length for the redacted `Observation::output`.
     pub max_output_bytes: usize,
     /// Host environment variables allowed through (secret-named vars are always stripped).
@@ -86,6 +91,7 @@ impl ShellExecutorConfig {
         Self {
             cwd: cwd.into(),
             timeout: DEFAULT_EXEC_TIMEOUT,
+            max_timeout: DEFAULT_MAX_EXEC_TIMEOUT,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             allowed_env_vars: DEFAULT_ALLOWED_ENV_VARS
                 .iter()
@@ -99,6 +105,12 @@ impl ShellExecutorConfig {
     /// Sets the command timeout.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    /// Sets the operator ceiling for model-requested timeouts.
+    pub fn with_max_timeout(mut self, max_timeout: Duration) -> Self {
+        self.max_timeout = max_timeout;
         self
     }
 
@@ -168,8 +180,35 @@ impl ShellExecutor {
         &self.config
     }
 
+    fn effective_timeout(&self, timeout_secs: Option<u64>) -> Duration {
+        match timeout_secs {
+            None => self.config.timeout,
+            Some(secs) => {
+                Duration::from_secs(secs.clamp(1, self.config.max_timeout.as_secs().max(1)))
+                    .min(self.config.max_timeout)
+            }
+        }
+    }
+
     /// Executes a single command in a fresh `/bin/bash -c` subprocess.
     pub async fn run_command(&self, command: &str) -> AfcResult<Observation> {
+        self.run_command_with_timeout(command, None).await
+    }
+
+    /// Executes a command with an optional timeout bounded by the operator ceiling.
+    pub async fn run_command_with_timeout(
+        &self,
+        command: &str,
+        timeout_secs: Option<u64>,
+    ) -> AfcResult<Observation> {
+        if command.contains('\0') {
+            return Ok(Observation {
+                output: "command rejected: NUL byte (\\0) is not permitted in shell command arguments; use escape sequences (e.g. \\x00) instead".to_string(),
+                exit_code: 1,
+                timed_out: false,
+            });
+        }
+        let timeout = self.effective_timeout(timeout_secs);
         if command.trim().is_empty() {
             return Err(AfcError::InvalidProtocol(
                 "cannot execute an empty command".to_string(),
@@ -211,7 +250,7 @@ impl ShellExecutor {
         let stdout_task = tokio::spawn(async move { read_capped(&mut stdout, raw_cap).await });
         let stderr_task = tokio::spawn(async move { read_capped(&mut stderr, raw_cap).await });
 
-        let wait_result = tokio::time::timeout(self.config.timeout, child.wait()).await;
+        let wait_result = tokio::time::timeout(timeout, child.wait()).await;
 
         let (exit_code, timed_out) = match wait_result {
             Ok(Ok(status)) => (status.code().unwrap_or(-1), false),
@@ -269,6 +308,14 @@ impl ShellExecutor {
 
 #[async_trait]
 impl CommandExecutor for ShellExecutor {
+    async fn execute_with_timeout(
+        &self,
+        command: &str,
+        timeout_secs: Option<u64>,
+    ) -> AfcResult<Observation> {
+        self.run_command_with_timeout(command, timeout_secs).await
+    }
+
     async fn execute(&self, command: &str) -> AfcResult<Observation> {
         self.run_command(command).await
     }
@@ -293,4 +340,34 @@ async fn read_capped<R: AsyncReadExt + Unpin>(
         // Keep draining stdout/stderr so the child process never blocks on a full pipe.
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requested_timeout_never_exceeds_operator_ceiling() {
+        for ceiling in [
+            Duration::ZERO,
+            Duration::from_millis(50),
+            Duration::from_secs(2),
+            DEFAULT_MAX_EXEC_TIMEOUT,
+        ] {
+            let executor = ShellExecutor::new(
+                ShellExecutorConfig::new(".")
+                    .with_timeout(Duration::from_secs(60))
+                    .with_max_timeout(ceiling),
+            );
+            assert_eq!(executor.effective_timeout(None), Duration::from_secs(60));
+            for secs in [0, 1, 300, u64::MAX] {
+                let actual = executor.effective_timeout(Some(secs));
+                assert!(actual <= ceiling);
+                assert_eq!(
+                    actual,
+                    Duration::from_secs(secs.clamp(1, ceiling.as_secs().max(1))).min(ceiling)
+                );
+            }
+        }
+    }
 }

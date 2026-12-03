@@ -23,6 +23,7 @@ fn cli_run_help_documents_flags_and_has_no_api_key_flag() {
         "--max-output-tokens",
         "--retries",
         "--timeout-secs",
+        "--max-exec-timeout-secs",
         "--endpoint",
         "--charter",
         "--output-dir",
@@ -113,6 +114,7 @@ fn cli_run_missing_api_keys_fail_closed_without_network() {
             "--model",
             "gpt-5-codex",
             "--timeout-secs",
+            "--max-exec-timeout-secs",
             "0",
             "list files",
         ])

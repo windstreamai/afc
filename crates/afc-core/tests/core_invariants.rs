@@ -182,6 +182,7 @@ fn protocol_rejects_empty_and_whitespace_exec_command() {
         let items = vec![TurnItem::ToolCall {
             call_id: "call_1".to_string(),
             tool: CodeToolCall::Exec {
+                timeout_secs: None,
                 command: bad.to_string(),
             },
         }];
@@ -225,6 +226,7 @@ fn protocol_enforces_finish_must_be_sole_tool_call() {
         TurnItem::ToolCall {
             call_id: "call_1".to_string(),
             tool: CodeToolCall::Exec {
+                timeout_secs: None,
                 command: "echo hi".to_string(),
             },
         },
@@ -281,6 +283,7 @@ fn protocol_enforces_call_id_uniqueness_and_exact_correlation() {
         TurnItem::ToolCall {
             call_id: "call_1".to_string(),
             tool: CodeToolCall::Exec {
+                timeout_secs: None,
                 command: "ls".to_string(),
             },
         },
@@ -296,6 +299,7 @@ fn protocol_enforces_call_id_uniqueness_and_exact_correlation() {
     dup.push(TurnItem::ToolCall {
         call_id: "call_1".to_string(),
         tool: CodeToolCall::Exec {
+            timeout_secs: None,
             command: "pwd".to_string(),
         },
     });
@@ -333,6 +337,7 @@ fn protocol_enforces_call_id_uniqueness_and_exact_correlation() {
         TurnItem::ToolCall {
             call_id: "call_open".to_string(),
             tool: CodeToolCall::Exec {
+                timeout_secs: None,
                 command: "pwd".to_string(),
             },
         },
@@ -351,6 +356,7 @@ fn protocol_enforces_call_id_uniqueness_and_exact_correlation() {
         TurnItem::ToolCall {
             call_id: "call_1".to_string(),
             tool: CodeToolCall::Exec {
+                timeout_secs: None,
                 command: "pwd".to_string(),
             },
         },
@@ -481,6 +487,7 @@ async fn agent_preserves_opaque_reasoning_and_finishes_without_spawning_shell() 
                 TurnItem::ToolCall {
                     call_id: "call_1".to_string(),
                     tool: CodeToolCall::Exec {
+                        timeout_secs: None,
                         command: "echo ok".to_string(),
                     },
                 },
@@ -547,6 +554,7 @@ async fn agent_fails_closed_on_model_mismatch_and_persists_state() {
         vec![TurnItem::ToolCall {
             call_id: "call_1".to_string(),
             tool: CodeToolCall::Exec {
+                timeout_secs: None,
                 command: "echo hi".to_string(),
             },
         }],
@@ -616,18 +624,21 @@ async fn approval_denial_correlates_every_unexecuted_call_in_batch() {
             TurnItem::ToolCall {
                 call_id: "call_1".to_string(),
                 tool: CodeToolCall::Exec {
+                    timeout_secs: None,
                     command: "echo first".to_string(),
                 },
             },
             TurnItem::ToolCall {
                 call_id: "call_2".to_string(),
                 tool: CodeToolCall::Exec {
+                    timeout_secs: None,
                     command: "echo second".to_string(),
                 },
             },
             TurnItem::ToolCall {
                 call_id: "call_3".to_string(),
                 tool: CodeToolCall::Exec {
+                    timeout_secs: None,
                     command: "echo third".to_string(),
                 },
             },
@@ -683,6 +694,7 @@ async fn advisory_reviewer_allow_cannot_bypass_approval_gate_denial() {
         vec![TurnItem::ToolCall {
             call_id: "call_1".to_string(),
             tool: CodeToolCall::Exec {
+                timeout_secs: None,
                 command: "echo sensitive".to_string(),
             },
         }],
@@ -748,12 +760,14 @@ async fn cancellation_before_execution_correlates_calls_and_skips_exec() {
             TurnItem::ToolCall {
                 call_id: "call_1".to_string(),
                 tool: CodeToolCall::Exec {
+                    timeout_secs: None,
                     command: "echo never".to_string(),
                 },
             },
             TurnItem::ToolCall {
                 call_id: "call_2".to_string(),
                 tool: CodeToolCall::Exec {
+                    timeout_secs: None,
                     command: "echo never2".to_string(),
                 },
             },
@@ -951,6 +965,7 @@ async fn json_run_store_roundtrips_snapshot_and_jsonl_events_with_redaction() {
             vec![TurnItem::ToolCall {
                 call_id: "call_1".to_string(),
                 tool: CodeToolCall::Exec {
+                    timeout_secs: None,
                     command: "echo checking".to_string(),
                 },
             }],
@@ -1064,6 +1079,7 @@ async fn agent_rejects_reused_call_id_across_turns() {
             vec![TurnItem::ToolCall {
                 call_id: "call_dup".to_string(),
                 tool: CodeToolCall::Exec {
+                    timeout_secs: None,
                     command: "echo 1".to_string(),
                 },
             }],
@@ -1073,6 +1089,7 @@ async fn agent_rejects_reused_call_id_across_turns() {
             vec![TurnItem::ToolCall {
                 call_id: "call_dup".to_string(),
                 tool: CodeToolCall::Exec {
+                    timeout_secs: None,
                     command: "echo 2".to_string(),
                 },
             }],
@@ -1106,6 +1123,7 @@ async fn agent_reaches_step_limit_cleanly_when_max_steps_exhausted() {
         vec![TurnItem::ToolCall {
             call_id: "call_1".to_string(),
             tool: CodeToolCall::Exec {
+                timeout_secs: None,
                 command: "echo step1".to_string(),
             },
         }],
@@ -1430,4 +1448,132 @@ async fn run_state_preserves_client_charter_receipt_distinct_from_turn_receipts(
     let loaded = store.load_snapshot("run_client_charter_1").await.unwrap();
     assert_eq!(loaded.charter_receipt.as_ref(), Some(&client_receipt));
     assert_eq!(loaded.receipts[0].charter_receipt, None);
+}
+
+#[test]
+fn exec_timeout_protocol_and_serialization() {
+    let default = CodeToolCall::exec("pwd");
+    assert!(
+        serde_json::to_value(&default)
+            .unwrap()
+            .get("timeout_secs")
+            .is_none()
+    );
+    for secs in [1, 300, u64::MAX] {
+        let call = CodeToolCall::exec_with_timeout("pwd", secs);
+        afc_core::validate_tool_call(&call).unwrap();
+        assert_eq!(
+            serde_json::from_value::<CodeToolCall>(serde_json::to_value(&call).unwrap()).unwrap(),
+            call
+        );
+    }
+    assert!(
+        matches!(afc_core::validate_tool_call(&CodeToolCall::exec_with_timeout("pwd", 0)),
+        Err(AfcError::InvalidProtocol(message)) if message == "exec.timeout_secs must be >= 1 when provided")
+    );
+}
+
+#[test]
+fn pass_status_is_not_a_password() {
+    let redactor = SecretRedactor::new();
+    for text in ["PASS: valid compressed archive", "PASS: 12 tests"] {
+        assert_eq!(redactor.redact(text), text);
+    }
+    for prefix in ["pass: ", "pass=", "PASS=", "password: ", "PASSWORD="] {
+        assert_eq!(
+            redactor.redact(&format!("{prefix}mysecret")),
+            format!("{prefix}[REDACTED]")
+        );
+    }
+    assert_eq!(
+        SecretRedactor::with_secrets(["mysecret"]).redact("PASS: mysecret"),
+        "PASS: [REDACTED]"
+    );
+}
+
+#[tokio::test]
+async fn nul_rejection_is_recoverable_and_meter_accumulates() {
+    let ws = tempfile::tempdir().unwrap();
+    let executor = Arc::new(ShellExecutor::new(
+        ShellExecutorConfig::new(ws.path()).with_max_timeout(Duration::from_millis(20)),
+    ));
+    let rejected = executor
+        .run_command_with_timeout("printf '\0'", Some(300))
+        .await
+        .unwrap();
+    assert_eq!(rejected.exit_code, 1);
+    assert!(!rejected.timed_out);
+    assert_eq!(
+        rejected.output,
+        "command rejected: NUL byte (\\0) is not permitted in shell command arguments; use escape sequences (e.g. \\x00) instead"
+    );
+    let calls = [
+        CodeToolCall::exec_with_timeout("printf '\0'", 300),
+        CodeToolCall::exec_with_timeout("exec sleep 2", 300),
+        CodeToolCall::Finish(FinishPayload {
+            summary: "Recovered".into(),
+            verification: "Observed rejection and timeout".into(),
+            changed_files: vec![],
+        }),
+    ];
+    let model = Arc::new(ScriptedModel::new(
+        calls
+            .into_iter()
+            .enumerate()
+            .map(|(i, tool)| {
+                Ok(ok_response(
+                    "model-a",
+                    vec![TurnItem::ToolCall {
+                        call_id: format!("call_{i}"),
+                        tool,
+                    }],
+                ))
+            })
+            .collect(),
+    ));
+    let effects = AgentEffects {
+        model: model.clone(),
+        executor,
+        approval: Arc::new(AlwaysApprove),
+        reviewer: None,
+        store: Arc::new(MemoryRunStore::new()),
+        events: None,
+    };
+    let state = run_code_agent(
+        AgentOptions::new(
+            "test",
+            ws.path().to_str().unwrap(),
+            "model-a",
+            default_channels(),
+        )
+        .with_max_steps(4),
+        &effects,
+    )
+    .await
+    .unwrap();
+    assert_eq!(state.status, RunStatus::Completed);
+    let results: Vec<_> = state
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TurnItem::ToolResult { output, .. } if output.get("meter").is_some() => Some(output),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["output"], rejected.output);
+    assert_eq!(results[0]["exit_code"], 1);
+    assert_eq!(results[0]["timed_out"], false);
+    assert_eq!(results[1]["exit_code"], TIMEOUT_EXIT_CODE);
+    assert_eq!(results[1]["timed_out"], true);
+    for (i, result) in results.iter().enumerate() {
+        assert_eq!(result["meter"]["step"], i + 1);
+        assert_eq!(result["meter"]["max_steps"], 4);
+        assert_eq!(result["meter"]["input_tokens"], 100 * (i + 1));
+        assert_eq!(result["meter"]["output_tokens"], 40 * (i + 1));
+        assert!(result["meter"]["elapsed_secs"].is_u64());
+    }
+    assert!(model.recorded_requests()[2].items.iter().any(
+        |item| matches!(item, TurnItem::ToolResult { output, .. } if output["meter"]["step"] == 2)
+    ));
 }

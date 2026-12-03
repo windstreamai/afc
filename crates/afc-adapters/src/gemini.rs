@@ -343,6 +343,10 @@ fn gemini_exec_declaration() -> Value {
                 "command": {
                     "type": "STRING",
                     "description": "The non-empty Bash command to execute."
+                },
+                "timeout_secs": {
+                    "type": "INTEGER",
+                    "description": "Optional per-command timeout in seconds (>= 1), clamped to the operator ceiling."
                 }
             },
             "required": ["command"]
@@ -466,8 +470,15 @@ fn encode_gemini_contents(items: &[TurnItem]) -> AfcResult<Vec<Value>> {
             }
             TurnItem::ToolCall { call_id, tool } => {
                 let (name, args) = match tool {
-                    CodeToolCall::Exec { command } => {
-                        (EXEC_TOOL_NAME, json!({ "command": command }))
+                    CodeToolCall::Exec {
+                        command,
+                        timeout_secs,
+                    } => {
+                        let mut args = json!({ "command": command });
+                        if let Some(secs) = timeout_secs {
+                            args["timeout_secs"] = json!(secs);
+                        }
+                        (EXEC_TOOL_NAME, args)
                     }
                     CodeToolCall::Finish(payload) => (
                         FINISH_TOOL_NAME,
@@ -527,6 +538,8 @@ fn encode_gemini_contents(items: &[TurnItem]) -> AfcResult<Vec<Value>> {
 #[serde(deny_unknown_fields)]
 struct ExecWireArgs {
     command: String,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -714,6 +727,7 @@ pub fn decode_gemini_response_with_options(
                         })?;
                     CodeToolCall::Exec {
                         command: parsed.command,
+                        timeout_secs: parsed.timeout_secs,
                     }
                 }
                 FINISH_TOOL_NAME => {

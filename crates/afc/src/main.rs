@@ -119,6 +119,9 @@ enum Commands {
         /// Per-turn HTTP request timeout in seconds (must be >= 1).
         #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..))]
         timeout_secs: u64,
+        /// Operator ceiling for model-requested exec timeouts in seconds (>= 1).
+        #[arg(long, default_value_t = 1800, value_parser = clap::value_parser!(u64).range(1..))]
+        max_exec_timeout_secs: u64,
         /// Additional query attempts for retryable transport errors only (1s backoff, capped at 30s).
         #[arg(long, default_value_t = 0)]
         retries: u32,
@@ -226,6 +229,7 @@ async fn run_live(
     max_steps: u32,
     max_output_tokens: Option<u32>,
     timeout_secs: u64,
+    max_exec_timeout_secs: u64,
     retries: u32,
     endpoint: Option<String>,
     reviewer_provider: Option<ProviderArg>,
@@ -377,6 +381,7 @@ async fn run_live(
     };
 
     let mut runner = CodeSpaceRunner::new(&cwd, &model, model_client, approval)
+        .with_max_exec_timeout(Duration::from_secs(max_exec_timeout_secs))
         .with_charter(charter, CharterAuthorityMode::ClientBundled)
         .with_redactor(redactor.clone())
         .with_event_sink(event_sink)
@@ -770,6 +775,7 @@ async fn main() -> ExitCode {
             max_steps,
             max_output_tokens,
             timeout_secs,
+            max_exec_timeout_secs,
             retries,
             endpoint,
             charter,
@@ -802,6 +808,7 @@ async fn main() -> ExitCode {
                 max_steps,
                 max_output_tokens,
                 timeout_secs,
+                max_exec_timeout_secs,
                 retries,
                 endpoint,
                 reviewer_provider,
@@ -844,6 +851,46 @@ async fn main() -> ExitCode {
 mod tests {
     use super::*;
     use afc::{FinishPayload, PromptChannels, RunStatus};
+
+    #[test]
+    fn max_exec_timeout_cli_bounds() {
+        for (value, expected) in [("0", None), ("1", Some(1)), ("300", Some(300))] {
+            let parsed = Cli::try_parse_from([
+                "afc",
+                "run",
+                "--provider",
+                "openai",
+                "--model",
+                "test",
+                "--max-exec-timeout-secs",
+                value,
+                "task",
+            ]);
+            match expected {
+                None => assert!(parsed.is_err()),
+                Some(seconds) => assert!(
+                    matches!(parsed.unwrap().command, Commands::Run { max_exec_timeout_secs, .. } if max_exec_timeout_secs == seconds)
+                ),
+            }
+        }
+        let parsed = Cli::try_parse_from([
+            "afc",
+            "run",
+            "--provider",
+            "openai",
+            "--model",
+            "test",
+            "task",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Commands::Run {
+                max_exec_timeout_secs: 1800,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn format_quiet_summary_redacts_secrets_and_collapses_crlf() {

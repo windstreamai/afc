@@ -33,8 +33,8 @@ pub use agent::{
 pub use approval::PromptApprovalGate;
 pub use error::{AfcError, AfcResult};
 pub use exec::{
-    DEFAULT_ALLOWED_ENV_VARS, DEFAULT_EXEC_TIMEOUT, Observation, ShellExecutor,
-    ShellExecutorConfig, TIMEOUT_EXIT_CODE,
+    DEFAULT_ALLOWED_ENV_VARS, DEFAULT_EXEC_TIMEOUT, DEFAULT_MAX_EXEC_TIMEOUT, Observation,
+    ShellExecutor, ShellExecutorConfig, TIMEOUT_EXIT_CODE,
 };
 pub use ir::{
     AssistantPhase, CharterReceiptRef, CodeToolCall, FinishPayload, PromptChannels,

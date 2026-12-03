@@ -131,6 +131,7 @@ async fn fixture_adapter_simulates_model_mismatch_and_incomplete_status() {
             items: vec![TurnItem::ToolCall {
                 call_id: "c1".to_string(),
                 tool: CodeToolCall::Exec {
+                    timeout_secs: None,
                     command: "pwd".to_string(),
                 },
             }],
@@ -214,6 +215,7 @@ fn openai_wire_encode_preserves_three_channels_strict_tools_effort_and_opaque_re
     req.items.push(TurnItem::ToolCall {
         call_id: "call_1".to_string(),
         tool: CodeToolCall::Exec {
+            timeout_secs: None,
             command: "ls".to_string(),
         },
     });
@@ -328,7 +330,7 @@ fn openai_wire_decode_roundtrips_opaque_reasoning_and_fails_closed() {
         &decoded.items[2],
         TurnItem::ToolCall {
             call_id,
-            tool: CodeToolCall::Exec { command }
+            tool: CodeToolCall::Exec { command, .. }
         } if call_id == "call_exec_1" && command == "ls -la"
     ));
 
@@ -652,6 +654,7 @@ async fn gateway_handler_roundtrip_proves_three_channel_zero_duplication_and_rec
                     TurnItem::ToolCall {
                         call_id: "call_1".to_string(),
                         tool: CodeToolCall::Exec {
+                            timeout_secs: None,
                             command: "ls".to_string(),
                         },
                     },
