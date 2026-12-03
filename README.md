@@ -1,6 +1,8 @@
 # AFC (`afc`) — Always Factory Coding
 
-**AFC** is an Apache-2.0, library-first Rust workspace providing a bounded `code` functional space (`exec` + structured `finish`), a deployable Charter SDK with SHA-256 provenance receipts and 3-channel prompt separation, and provider-neutral Model & Gateway Turn IR adapters.
+**AFC** is a headless coding harness inspired by Wind Stream's `wind-code` harness, designed primarily to be run in a sandboxed, autonomous environment in contrast to the many interactive coding harnesses like Agy, Codex, and Claude Code.
+
+AFC's Apache-2.0, library-first Rust workspace provides a bounded `code` functional space (`exec` + structured `finish`), a deployable Charter SDK with SHA-256 provenance receipts and 3-channel prompt separation, and provider-neutral Model & Gateway Turn IR adapters.
 
 See [RFC 0001: v0.1.0 Architecture](context/rfcs/0001-v0.1.0-architecture.md) for the full design specification.
 
