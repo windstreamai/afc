@@ -2,7 +2,7 @@
 
 **AFC** is a headless coding harness inspired by Wind Stream's `wind-code` harness, designed primarily to run in sandboxed, autonomous environments—in contrast to interactive coding harnesses like Agy, Codex, and Claude Code.
 
-The model gets a bounded `code` space with only two tools: **`exec`** (shell commands) and **`finish`** (`summary`, `verification`, `changed_files`). Plain text replies are rejected. The result is a single static Rust binary (and embeddable Rust library workspace) that executes a task, verifies it, and exits with a structured, secret-redacted report.
+The model gets a bounded `code` space with only two tools: **`exec`** (shell commands) and **`finish`** (`summary`, `verification`, `changed_files`). Plain text replies are rejected. Drop a single zero-dependency binary into any container or worktree, hand it a task, and get back a verified, secret-redacted report—no runtime to install, no chatty transcript to parse.
 
 ---
 
