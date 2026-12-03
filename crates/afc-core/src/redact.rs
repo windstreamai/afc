@@ -533,6 +533,10 @@ fn try_redact_key_value_at(input: &str, start: usize) -> Option<(String, usize)>
         pos += 1;
     }
     let has_explicit_sep = if pos < bytes.len() && (bytes[pos] == b'=' || bytes[pos] == b':') {
+        // Do not treat Rust/C++ scope resolution (`credentials::tests::...`) as a key:value separator.
+        if bytes[pos] == b':' && pos + 1 < bytes.len() && bytes[pos + 1] == b':' {
+            return None;
+        }
         pos += 1;
         while pos < bytes.len() && (bytes[pos] == b' ' || bytes[pos] == b'\t') {
             pos += 1;
@@ -592,10 +596,20 @@ fn try_redact_key_value_at(input: &str, start: usize) -> Option<(String, usize)>
         return None;
     }
 
-    // Do not redact placeholder prose like `token: [REDACTED]` or already-redacted
-    // auth scheme values like `Authorization: Bearer [REDACTED]`.
+    // Do not redact placeholder prose (`token: [REDACTED]`), pure punctuation
+    // (`**live credentials:**`), boolean/null config toggles (`persist-credentials: false`),
+    // or already-redacted auth scheme values (`Authorization: Bearer [REDACTED]`).
     let val = &input[val_start..cur];
     if val == REDACTED_PLACEHOLDER {
+        return None;
+    }
+    if !val.bytes().any(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    if matches!(
+        val.to_ascii_lowercase().as_str(),
+        "true" | "false" | "null" | "none" | "yes" | "no"
+    ) {
         return None;
     }
     if (val.eq_ignore_ascii_case("bearer") || val.eq_ignore_ascii_case("basic"))
