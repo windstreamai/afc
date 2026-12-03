@@ -1,0 +1,35 @@
+name: Sandbox executor request
+description: Request a new sandboxed CommandExecutor backend (container, microVM, or sandbox router)
+title: "Sandbox executor: "
+labels: ["enhancement", "sandbox"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `afc-core`'s built-in `ShellExecutor` is intentionally **not** an OS sandbox—AFC is designed to run inside sandboxed environments or delegate `exec` calls to a pluggable `CommandExecutor` backend. Use this template to propose a new sandboxed executor integration.
+  - type: input
+    id: backend
+    attributes:
+      label: Sandbox runtime / router & docs
+      description: Name of the sandbox backend (e.g., Docker, microVM, sandbox router) and documentation link.
+      placeholder: "Example: hourglass sandbox router — https://github.com/windstreamai/hourglass"
+    validations:
+      required: true
+  - type: textarea
+    id: isolation
+    attributes:
+      label: Isolation boundary & security posture
+      description: Describe the actual isolation boundary (container, gVisor, microVM, network egress policy, workspace mount/sync, secret handling) and any known limitations.
+    validations:
+      required: true
+  - type: textarea
+    id: lifecycle
+    attributes:
+      label: Workspace, timeout, and teardown behavior
+      description: How are workspace files synced/mounted, how are per-command timeouts enforced (`Observation.timed_out`), and how is terminal teardown confirmed?
+    validations:
+      required: false
+  - type: markdown
+    attributes:
+      value: |
+        Want to contribute the executor crate or adapter? See [`CONTRIBUTING.md`](https://github.com/windstreamai/afc/blob/main/CONTRIBUTING.md) for crate boundaries, offline contract test expectations, and DCO sign-off.
