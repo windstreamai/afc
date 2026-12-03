@@ -19,6 +19,7 @@ pub mod gateway;
 pub mod gemini;
 pub mod handler;
 pub mod openai;
+pub mod retry;
 pub mod transport;
 
 pub use fixture::{FixtureAdapter, FixtureTurn};
@@ -42,6 +43,7 @@ pub use openai::{
     OPENAI_PROVIDER_ID, OpenAiConfig, OpenAiResponsesAdapter, OpenAiWireOptions,
     decode_responses_response, encode_responses_request,
 };
+pub use retry::{RetryModelClient, RetryPolicy};
 pub use transport::{
     BoxFuture, EndpointPolicy, HttpRequest, HttpResponse, HttpTransport, ReqwestTransport,
     TransportError,
