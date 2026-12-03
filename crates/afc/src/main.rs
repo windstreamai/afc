@@ -74,20 +74,21 @@ impl From<EffortArg> for ReasoningEffort {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Run a live bounded `code` space task against an explicit OpenAI or Gemini model.
+    /// Run a live bounded `code` space task against an explicit OpenAI, Gemini, or Anthropic model.
     ///
     /// Credentials are resolved env-first (`OPENAI_API_KEY` for `openai`, `GEMINI_API_KEY`
-    /// then `GOOGLE_API_KEY` for `gemini`) with an optional read-only macOS Keychain fallback
+    /// then `GOOGLE_API_KEY` for `gemini`, `ANTHROPIC_API_KEY` for `anthropic`) with an optional read-only macOS Keychain fallback
     /// (service `afc` by default; disable with `--no-keychain`). Active credentials are
     /// automatically registered with secret redaction. Commands require interactive approval
-    /// unless `--yes` is passed.
+    /// unless `--yes` is passed. `--provider`/`--model` fall back to the `AFC_PROVIDER`/`AFC_MODEL`
+    /// environment variables when omitted (explicit flags always win; no default is substituted).
     Run {
-        /// Explicit model provider (`openai` or `gemini`; no silent fallback).
+        /// Explicit model provider (`openai`, `gemini`, or `anthropic`; falls back to `AFC_PROVIDER`; no silent default).
         #[arg(long, value_enum)]
-        provider: ProviderArg,
-        /// Explicit model identifier (never silently substituted).
+        provider: Option<ProviderArg>,
+        /// Explicit model identifier (falls back to `AFC_MODEL`; never silently substituted).
         #[arg(long)]
-        model: String,
+        model: Option<String>,
         /// Explicit reasoning effort level (defaults to `medium`; use `--no-effort` to omit).
         #[arg(long, value_enum, default_value_t = EffortArg::Medium, conflicts_with = "no_effort")]
         effort: EffortArg,
@@ -142,6 +143,9 @@ enum Commands {
         /// Emit machine-readable JSON output instead of human-readable text.
         #[arg(long)]
         json: bool,
+        /// Suppress live progress; print only a strict 3-line summary.
+        #[arg(short = 'q', long, conflicts_with = "json")]
+        quiet: bool,
         /// Task prompt for the bounded `code` space agent.
         task: String,
     },
@@ -156,6 +160,9 @@ enum Commands {
         /// Emit machine-readable JSON output instead of human-readable text.
         #[arg(long)]
         json: bool,
+        /// Print only a strict 3-line summary.
+        #[arg(short = 'q', long, conflicts_with = "json")]
+        quiet: bool,
     },
     /// Inspect a persisted AFC `RunState` JSON snapshot file.
     Inspect {
@@ -164,6 +171,9 @@ enum Commands {
         /// Emit machine-readable JSON output.
         #[arg(long)]
         json: bool,
+        /// Print only a strict 3-line summary.
+        #[arg(short = 'q', long, conflicts_with = "json")]
+        quiet: bool,
     },
 }
 
@@ -228,6 +238,7 @@ async fn run_live(
     no_keychain: bool,
     yes: bool,
     json_output: bool,
+    quiet: bool,
     task: String,
 ) -> Result<(), String> {
     let model = model.trim().to_string();
@@ -286,7 +297,7 @@ async fn run_live(
                 redactor.redact(&e.to_string())
             )
         })?;
-        let reviewer = if json_output {
+        let reviewer = if json_output || quiet {
             reviewer
         } else {
             reviewer.with_observer(|line| eprintln!("{line}"))
@@ -345,7 +356,7 @@ async fn run_live(
 
     let model_client: Arc<dyn ModelClient> = if retries > 0 {
         let mut client = RetryModelClient::new(model_client, RetryPolicy::new(retries));
-        if !json_output {
+        if !json_output && !quiet {
             client = client.with_observer(redactor.clone(), |line| eprintln!("{line}"));
         }
         Arc::new(client)
@@ -359,7 +370,7 @@ async fn run_live(
         Arc::new(PromptApprovalGate::stdio().with_redactor(redactor.clone()))
     };
 
-    let event_sink: Arc<dyn EventSink> = if json_output {
+    let event_sink: Arc<dyn EventSink> = if json_output || quiet {
         Arc::new(NoopEventSink)
     } else {
         Arc::new(ProgressSink::stderr(&model, effort, redactor.clone()))
@@ -400,6 +411,8 @@ async fn run_live(
         let out = serde_json::to_string_pretty(&state)
             .map_err(|err| format!("failed to serialize run state: {err}"))?;
         println!("{}", redactor.redact(&out));
+    } else if quiet {
+        print_quiet_summary(&state, Some(&redactor));
     } else {
         print_run_summary(
             &state,
@@ -434,7 +447,11 @@ fn demo_charter() -> CharterSpec {
     }
 }
 
-async fn run_demo(output_dir: Option<PathBuf>, json_output: bool) -> Result<(), String> {
+async fn run_demo(
+    output_dir: Option<PathBuf>,
+    json_output: bool,
+    quiet: bool,
+) -> Result<(), String> {
     let temp_workspace =
         tempfile::tempdir().map_err(|err| format!("failed to create temp workspace: {err}"))?;
     let ws_path = temp_workspace.path();
@@ -508,6 +525,8 @@ async fn run_demo(output_dir: Option<PathBuf>, json_output: bool) -> Result<(), 
         let out = serde_json::to_string_pretty(&state)
             .map_err(|err| format!("failed to serialize run state: {err}"))?;
         println!("{}", redactor.redact(&out));
+    } else if quiet {
+        print_quiet_summary(&state, Some(&redactor));
     } else {
         print_run_summary(
             &state,
@@ -519,7 +538,7 @@ async fn run_demo(output_dir: Option<PathBuf>, json_output: bool) -> Result<(), 
     Ok(())
 }
 
-async fn run_inspect(run_file: PathBuf, json_output: bool) -> Result<(), String> {
+async fn run_inspect(run_file: PathBuf, json_output: bool, quiet: bool) -> Result<(), String> {
     let state = JsonRunStore::load_snapshot_from_path(&run_file)
         .await
         .map_err(|err| format!("failed to load run snapshot {}: {err}", run_file.display()))?;
@@ -528,11 +547,102 @@ async fn run_inspect(run_file: PathBuf, json_output: bool) -> Result<(), String>
         let out = serde_json::to_string_pretty(&state)
             .map_err(|err| format!("failed to serialize run state: {err}"))?;
         println!("{out}");
+    } else if quiet {
+        print_quiet_summary(&state, None);
     } else {
         print_run_summary(&state, Some(run_file), None);
     }
 
     Ok(())
+}
+
+fn format_quiet_summary(state: &RunState, redactor: Option<&SecretRedactor>) -> String {
+    // Redact first, then collapse CRLF/LF/CR line breaks to single spaces so each field stays on one line.
+    let line = |text: &str| -> String {
+        let scrubbed = match redactor {
+            Some(r) => r.redact(text),
+            None => text.to_string(),
+        };
+        scrubbed
+            .replace("\r\n", " ")
+            .replace(['\n', '\r'], " ")
+            .trim()
+            .to_string()
+    };
+    if let Some(finish) = &state.finish {
+        let files = if finish.changed_files.is_empty() {
+            "none".to_string()
+        } else {
+            finish
+                .changed_files
+                .iter()
+                .map(|f| line(f))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        format!(
+            "summary:  {}\nverified: {}\nfiles:    {}",
+            line(&finish.summary),
+            line(&finish.verification),
+            files
+        )
+    } else {
+        let error = state
+            .error
+            .as_deref()
+            .map(line)
+            .filter(|e| !e.is_empty())
+            .unwrap_or_else(|| "run ended without finish".to_string());
+        format!(
+            "status: {:?}\nerror:  {error}\nsteps:  {}",
+            state.status, state.steps
+        )
+    }
+}
+
+fn print_quiet_summary(state: &RunState, redactor: Option<&SecretRedactor>) {
+    println!("{}", format_quiet_summary(state, redactor));
+}
+
+const VALID_PROVIDERS: &str = "openai, gemini, anthropic";
+
+fn resolve_provider_model(
+    provider: Option<ProviderArg>,
+    model: Option<String>,
+    env_provider: Option<String>,
+    env_model: Option<String>,
+) -> Result<(ProviderArg, String), String> {
+    let provider = match provider {
+        Some(p) => p,
+        None => {
+            let raw = env_provider.ok_or_else(|| {
+                format!(
+                    "no provider specified: pass --provider or set AFC_PROVIDER (valid: {VALID_PROVIDERS})"
+                )
+            })?;
+            match raw.trim().to_ascii_lowercase().as_str() {
+                "openai" => ProviderArg::Openai,
+                "gemini" => ProviderArg::Gemini,
+                "anthropic" => ProviderArg::Anthropic,
+                _ => {
+                    return Err(format!(
+                        "invalid AFC_PROVIDER value: valid providers are {VALID_PROVIDERS}"
+                    ));
+                }
+            }
+        }
+    };
+    let model = match model {
+        Some(m) => m,
+        None => {
+            let raw = env_model.map(|m| m.trim().to_string()).unwrap_or_default();
+            if raw.is_empty() {
+                return Err("no model specified: pass --model or set AFC_MODEL".to_string());
+            }
+            raw
+        }
+    };
+    Ok((provider, model))
 }
 
 fn print_run_summary(
@@ -668,8 +778,21 @@ async fn main() -> ExitCode {
             no_keychain,
             yes,
             json,
+            quiet,
             task,
         } => {
+            let (provider, model) = match resolve_provider_model(
+                provider,
+                model,
+                std::env::var("AFC_PROVIDER").ok(),
+                std::env::var("AFC_MODEL").ok(),
+            ) {
+                Ok(v) => v,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
             let resolved_effort = if no_effort { None } else { Some(effort.into()) };
             run_live(
                 provider,
@@ -691,12 +814,21 @@ async fn main() -> ExitCode {
                 no_keychain,
                 yes,
                 json,
+                quiet,
                 task,
             )
             .await
         }
-        Commands::Demo { output_dir, json } => run_demo(output_dir, json).await,
-        Commands::Inspect { run_file, json } => run_inspect(run_file, json).await,
+        Commands::Demo {
+            output_dir,
+            json,
+            quiet,
+        } => run_demo(output_dir, json, quiet).await,
+        Commands::Inspect {
+            run_file,
+            json,
+            quiet,
+        } => run_inspect(run_file, json, quiet).await,
     };
 
     match result {
@@ -705,5 +837,45 @@ async fn main() -> ExitCode {
             eprintln!("error: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use afc::{FinishPayload, PromptChannels, RunStatus};
+
+    #[test]
+    fn format_quiet_summary_redacts_secrets_and_collapses_crlf() {
+        let secret = "synth_quiet_secret_value_778899";
+        let redactor = SecretRedactor::with_secrets([secret]);
+        let state = RunState {
+            version: 1,
+            id: "run-1".to_string(),
+            cwd: ".".to_string(),
+            model: "test-model".to_string(),
+            reasoning_effort: None,
+            charter_receipt: None,
+            status: RunStatus::Completed,
+            steps: 1,
+            channels: PromptChannels::without_charter("protocol", None),
+            items: Vec::new(),
+            receipts: Vec::new(),
+            reviews: Vec::new(),
+            finish: Some(FinishPayload {
+                summary: format!("updated token={secret}\r\nsecond line"),
+                verification: format!("checked {secret}\nok"),
+                changed_files: vec![format!("src/{secret}.rs")],
+            }),
+            error: None,
+        };
+
+        let formatted = format_quiet_summary(&state, Some(&redactor));
+        let lines: Vec<&str> = formatted.lines().collect();
+        assert_eq!(lines.len(), 3, "{formatted}");
+        assert!(!formatted.contains(secret), "secret leaked: {formatted}");
+        assert_eq!(lines[0], "summary:  updated token=[REDACTED] second line");
+        assert_eq!(lines[1], "verified: checked [REDACTED] ok");
+        assert_eq!(lines[2], "files:    src/[REDACTED].rs");
     }
 }

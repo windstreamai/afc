@@ -451,3 +451,271 @@ fn anthropic_help_and_missing_credential_fail_closed() {
     assert!(err.contains("ANTHROPIC_API_KEY"));
     assert!(err.contains("--no-keychain"));
 }
+
+fn assert_three_lines(stdout: &str, prefixes: [&str; 3]) {
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 3, "expected exactly 3 lines, got:\n{stdout}");
+    for (line, prefix) in lines.iter().zip(prefixes) {
+        assert!(line.starts_with(prefix), "line '{line}' lacks '{prefix}'");
+    }
+}
+
+fn demo_secret() -> String {
+    let src = include_str!("../src/main.rs");
+    let marker = "let fake_secret = \"";
+    let start = src.find(marker).expect("fake_secret") + marker.len();
+    let end = start + src[start..].find('"').expect("closing quote");
+    src[start..end].to_string()
+}
+
+#[test]
+fn cli_demo_quiet_prints_three_lines_and_redacts() {
+    let secret = demo_secret();
+    assert!(!secret.is_empty());
+    for flag in ["--quiet", "-q"] {
+        let out = afc_bin().args(["demo", flag]).output().expect("spawn demo");
+        assert!(out.status.success());
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_three_lines(&stdout, ["summary:  ", "verified: ", "files:    "]);
+        assert!(stdout.contains("artifact.txt"));
+        assert!(!stdout.contains(&secret));
+        assert!(out.stderr.is_empty(), "stderr must be empty");
+    }
+}
+
+#[test]
+fn cli_inspect_quiet_handles_completed_and_failed_snapshots() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let out = afc_bin()
+        .args(["demo", "--output-dir", tmp.path().to_str().unwrap()])
+        .output()
+        .expect("spawn demo");
+    assert!(out.status.success());
+    let snap = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "json"))
+        .expect("snapshot");
+
+    let done = afc_bin()
+        .args(["inspect", snap.to_str().unwrap(), "--quiet"])
+        .output()
+        .expect("inspect completed");
+    assert!(done.status.success());
+    assert_three_lines(
+        &String::from_utf8_lossy(&done.stdout),
+        ["summary:  ", "verified: ", "files:    "],
+    );
+
+    let mut value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&snap).unwrap()).unwrap();
+    value["finish"] = serde_json::Value::Null;
+    value["status"] = serde_json::json!("failed");
+    value["error"] = serde_json::json!("boom\nsecond line\r\nthird");
+    let failed = tmp.path().join("failed-copy.json");
+    std::fs::write(&failed, serde_json::to_string(&value).unwrap()).unwrap();
+    let out = afc_bin()
+        .args(["inspect", failed.to_str().unwrap(), "-q"])
+        .output()
+        .expect("inspect failed");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_three_lines(&stdout, ["status: ", "error:  ", "steps:  "]);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[1], "error:  boom second line third");
+
+    // Multiline finish fields collapse to single lines and empty changed_files prints "none".
+    let mut multiline: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&snap).unwrap()).unwrap();
+    multiline["finish"]["summary"] = serde_json::json!("line one\r\nline two\nline three");
+    multiline["finish"]["verification"] = serde_json::json!("check a\r\ncheck b");
+    multiline["finish"]["changed_files"] = serde_json::json!([]);
+    let multi_path = tmp.path().join("multiline-copy.json");
+    std::fs::write(&multi_path, serde_json::to_string(&multiline).unwrap()).unwrap();
+    let out = afc_bin()
+        .args(["inspect", multi_path.to_str().unwrap(), "-q"])
+        .output()
+        .expect("inspect multiline");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_three_lines(&stdout, ["summary:  ", "verified: ", "files:    "]);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[0], "summary:  line one line two line three");
+    assert_eq!(lines[1], "verified: check a check b");
+    assert_eq!(lines[2], "files:    none");
+
+    value["error"] = serde_json::Value::Null;
+    std::fs::write(&failed, serde_json::to_string(&value).unwrap()).unwrap();
+    let out = afc_bin()
+        .args(["inspect", failed.to_str().unwrap(), "-q"])
+        .output()
+        .expect("inspect no error");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_three_lines(&stdout, ["status: ", "error:  ", "steps:  "]);
+    assert!(stdout.contains("run ended without finish"));
+}
+
+#[test]
+fn cli_quiet_conflicts_with_json() {
+    for args in [
+        vec!["demo", "--quiet", "--json"],
+        vec!["inspect", "x.json", "-q", "--json"],
+        vec![
+            "run",
+            "--provider",
+            "openai",
+            "--model",
+            "m",
+            "-q",
+            "--json",
+            "t",
+        ],
+    ] {
+        let out = afc_bin().args(&args).output().expect("spawn");
+        assert!(!out.status.success(), "{args:?} must fail");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("cannot be used with"));
+    }
+}
+
+fn run_env_cmd() -> Command {
+    let mut cmd = afc_bin();
+    cmd.env_remove("AFC_PROVIDER")
+        .env_remove("AFC_MODEL")
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("GEMINI_API_KEY")
+        .env_remove("GOOGLE_API_KEY")
+        .env_remove("ANTHROPIC_API_KEY");
+    cmd
+}
+
+fn strict_charter(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = dir.join("charter.json");
+    std::fs::write(
+        &path,
+        r#"{"id":"c","revision":"1","identity":"x","principles":["p"],"traits":{},"coding_guidance":[],"allowed_models":["approved-only"],"metadata":{}}"#,
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn cli_run_env_fallbacks_and_precedence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let charter = strict_charter(tmp.path());
+    let charter = charter.to_str().unwrap();
+
+    // AFC_PROVIDER (case-insensitive, trimmed) selects the provider.
+    let out = run_env_cmd()
+        .env("AFC_PROVIDER", "  OpenAI ")
+        .args(["run", "--no-keychain", "--model", "m", "t"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("OPENAI_API_KEY"));
+
+    // AFC_MODEL supplies the model (reaches the charter denial naming it).
+    let out = run_env_cmd()
+        .env("OPENAI_API_KEY", "synthetic-key")
+        .env("AFC_MODEL", " env-model ")
+        .args(["run", "--provider", "openai", "--charter", charter, "t"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("model 'env-model' is not permitted"),
+        "{stderr}"
+    );
+
+    // Explicit flags override env vars.
+    let out = run_env_cmd()
+        .env("OPENAI_API_KEY", "synthetic-key")
+        .env("AFC_PROVIDER", "bogus")
+        .env("AFC_MODEL", "env-model")
+        .args([
+            "run",
+            "--provider",
+            "openai",
+            "--model",
+            "flag-model",
+            "--charter",
+            charter,
+            "t",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("model 'flag-model' is not permitted"),
+        "{stderr}"
+    );
+
+    let out = run_env_cmd()
+        .env("AFC_PROVIDER", "gemini")
+        .args([
+            "run",
+            "--no-keychain",
+            "--provider",
+            "openai",
+            "--model",
+            "m",
+            "t",
+        ])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("OPENAI_API_KEY"));
+}
+
+#[test]
+fn cli_run_env_invalid_or_missing_fails_closed() {
+    let sensitive_provider = "sk-synthetic-secret-token-should-never-echo";
+    let out = run_env_cmd()
+        .env("AFC_PROVIDER", sensitive_provider)
+        .args(["run", "--model", "m", "t"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("AFC_PROVIDER") && stderr.contains("openai, gemini, anthropic"));
+    assert!(
+        !stderr.contains(sensitive_provider),
+        "invalid AFC_PROVIDER value must not be echoed: {stderr}"
+    );
+
+    let out = run_env_cmd()
+        .env("AFC_PROVIDER", "  ")
+        .args(["run", "--model", "m", "t"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("openai, gemini, anthropic"));
+
+    let out = run_env_cmd().args(["run", "t"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("AFC_PROVIDER"));
+
+    let out = run_env_cmd()
+        .args(["run", "--provider", "openai", "t"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("AFC_MODEL"));
+
+    for blank_model in ["", "   "] {
+        let out = run_env_cmd()
+            .env("AFC_MODEL", blank_model)
+            .args(["run", "--provider", "openai", "t"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("AFC_MODEL"));
+    }
+
+    // Explicit blank --model overrides a valid AFC_MODEL and fails closed.
+    let out = run_env_cmd()
+        .env("AFC_MODEL", "valid-env-model")
+        .args(["run", "--provider", "openai", "--model", "   ", "t"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--model must be a non-empty"));
+}

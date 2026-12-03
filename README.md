@@ -62,7 +62,7 @@ cargo +stable run -p charter-deployment --offline
 
 ### Live Inference (`afc run`)
 
-Live model calls happen **only** when explicitly invoked via `afc run` with `--provider <openai|gemini>` and `--model <MODEL>` (no silent provider fallback or model substitution):
+Live model calls happen **only** when explicitly invoked via `afc run` with `--provider <openai|gemini|anthropic>` and `--model <MODEL>` (no silent provider fallback or model substitution):
 
 ```bash
 # OpenAI Responses adapter (reads OPENAI_API_KEY from environment)
@@ -87,6 +87,8 @@ Key `afc run` options and security defaults:
      ```
   Pass `--no-keychain` in CI or scripts to restrict resolution strictly to environment variables. Any resolved secret is automatically registered with `SecretRedactor` so it is scrubbed from prompts, command observations, CLI summaries, and persisted run artifacts.
 - **Interactive approval (fail-closed by default)**: By default, `afc run` uses `PromptApprovalGate::stdio()` (`[Y/n/a]`) before every `exec` command: pressing Enter or `y`/`yes` approves the command, `a`/`all`/`always` approves it and all remaining commands for the current run, and `n`/`no`, unexpected input, EOF, or non-TTY stdin declines immediately without hanging. Pass `--yes` only when you explicitly want non-interactive auto-approval.
+- **Env fallbacks**: when omitted, `--provider` and `--model` fall back to `AFC_PROVIDER` (`openai`, `gemini`, or `anthropic`; trimmed, case-insensitive) and `AFC_MODEL` (trimmed, non-empty). Explicit flags always take precedence. Unknown values or a missing provider/model fail closed; no default is ever substituted. Anthropic credentials use `ANTHROPIC_API_KEY`.
+- **Quiet mode**: `-q` / `--quiet` (conflicts with `--json`, available on `run`, `demo`, and `inspect`) suppresses live progress and prints strictly three secret-redacted lines for terminal run states: `summary:`, `verified:`, `files:` (or `status:`, `error:`, `steps:` when a run ends without finish; setup/transport errors report to `stderr` with a non-zero exit code). Interactive approval still prompts on `afc run -q` unless `--yes` is passed.
 - **Live step progress**: During interactive `afc run`, concise `SecretRedactor`-scrubbed step progress streams to `stderr` (omitted when `--json` is passed so output stays pure JSON).
 - **Reasoning effort (fail-closed) & request timeout**: `--effort <low|medium|high>` defaults to `medium`; pass `--no-effort` to omit it. Adapters return `AfcError::UnsupportedReasoningEffort` rather than silently ignoring an unsupported effort setting. Use `--timeout-secs <SECONDS>` (default `120`, must be `>= 1`) to allow longer HTTP timeouts for deep reasoning turns.
 - **Opt-in transport retries**: `--retries <N>` (u32, default `0`) retries only explicitly retryable transport errors from model queries, never tool dispatch or `exec` commands. Backoff starts at 1 second, doubles per retry, and is capped at 30 seconds per delay. At most `1 + N` query attempts are made. Retry progress is secret-redacted on `stderr` and suppressed under `--json`. Authentication, model/effort/protocol errors and cancellation are never retried.
