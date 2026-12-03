@@ -39,11 +39,14 @@ enum ProviderArg {
     Openai,
     /// Google Gemini generateContent API (GEMINI_API_KEY/GOOGLE_API_KEY env var, or macOS Keychain fallback)
     Gemini,
+    /// Anthropic Messages API (ANTHROPIC_API_KEY or macOS Keychain)
+    Anthropic,
 }
 
 impl From<ProviderArg> for CredentialProvider {
     fn from(value: ProviderArg) -> Self {
         match value {
+            ProviderArg::Anthropic => Self::Anthropic,
             ProviderArg::Openai => Self::Openai,
             ProviderArg::Gemini => Self::Gemini,
         }
@@ -260,6 +263,7 @@ async fn run_live(
         let credential = resolve_provider_credential(provider.into(), &cred_options)?;
         redactor.register_secret(credential.secret.clone());
         let provider = match provider {
+            ProviderArg::Anthropic => ReviewerProvider::Anthropic,
             ProviderArg::Openai => ReviewerProvider::Openai,
             ProviderArg::Gemini => ReviewerProvider::Gemini,
         };
@@ -294,6 +298,19 @@ async fn run_live(
 
     let timeout = Duration::from_secs(timeout_secs);
     let model_client: Arc<dyn ModelClient> = match provider {
+        ProviderArg::Anthropic => {
+            let mut cfg = afc::AnthropicConfig::new(&api_key).with_timeout(timeout);
+            if let Some(ep) = endpoint {
+                cfg = cfg.with_endpoint(ep);
+            }
+            if let Some(tokens) = max_output_tokens {
+                cfg = cfg.with_default_max_output_tokens(tokens);
+            }
+            Arc::new(
+                afc::AnthropicMessagesAdapter::new(cfg)
+                    .map_err(|err| format!("invalid Anthropic adapter configuration: {err}"))?,
+            )
+        }
         ProviderArg::Openai => {
             let mut cfg = OpenAiConfig::new(&api_key).with_timeout(timeout);
             if let Some(ep) = endpoint {

@@ -40,6 +40,9 @@ fn response(provider: ReviewerProvider, text: &str) -> HttpResponse {
     HttpResponse::json(
         200,
         &match provider {
+            ReviewerProvider::Anthropic => {
+                json!({"model":"audit-model","stop_reason":"tool_use","content":[{"type":"thinking","thinking":"private","signature":"sig"},{"type":"redacted_thinking","data":"opaque"},{"type":"tool_use","id":"r1","name":"submit_review","input":serde_json::from_str::<Value>(text).unwrap_or(json!(null))}]})
+            }
             ReviewerProvider::Openai => {
                 json!({"model":"audit-model","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":text}]}]})
             }
@@ -80,7 +83,11 @@ fn setup(
 }
 #[tokio::test]
 async fn both_providers_encode_isolated_inputs_and_decode_all_verdicts() {
-    for provider in [ReviewerProvider::Openai, ReviewerProvider::Gemini] {
+    for provider in [
+        ReviewerProvider::Openai,
+        ReviewerProvider::Gemini,
+        ReviewerProvider::Anthropic,
+    ] {
         for (verdict, expected) in [
             ("allow", ReviewVerdict::Allow),
             ("caution", ReviewVerdict::Caution),
@@ -121,6 +128,22 @@ async fn both_providers_encode_isolated_inputs_and_decode_all_verdicts() {
                 assert!(!encoded.contains(forbidden));
             }
             match provider {
+                ReviewerProvider::Anthropic => {
+                    assert_eq!(
+                        req.header("x-api-key"),
+                        Some("synthetic-auditor-credential")
+                    );
+                    assert_eq!(req.header("anthropic-version"), Some("2023-06-01"));
+                    assert!(req.header("authorization").is_none());
+                    assert_eq!(body["system"].as_array().unwrap().len(), 2);
+                    assert_eq!(body["tool_choice"]["type"], "auto");
+                    assert_eq!(body["thinking"]["type"], "adaptive");
+                    assert_eq!(body["output_config"]["effort"], "high");
+                    assert_eq!(
+                        body["tools"][0]["input_schema"]["additionalProperties"],
+                        false
+                    );
+                }
                 ReviewerProvider::Openai => {
                     assert_eq!(
                         req.header("authorization"),
@@ -194,7 +217,11 @@ async fn retries_only_transient_errors_and_scrubs_exhaustion() {
 }
 #[tokio::test]
 async fn malformed_and_mismatched_outputs_are_caution() {
-    for p in [ReviewerProvider::Openai, ReviewerProvider::Gemini] {
+    for p in [
+        ReviewerProvider::Openai,
+        ReviewerProvider::Gemini,
+        ReviewerProvider::Anthropic,
+    ] {
         for text in [
             "not json",
             r#"{"verdict":"permit","reason":"no"}"#,
@@ -212,7 +239,7 @@ async fn malformed_and_mismatched_outputs_are_caution() {
         }
         let mut wrong = response(p, r#"{"verdict":"allow","reason":"ok"}"#);
         let mut value: Value = serde_json::from_slice(&wrong.body).unwrap();
-        value[if p == ReviewerProvider::Openai {
+        value[if p != ReviewerProvider::Gemini {
             "model"
         } else {
             "modelVersion"
@@ -230,7 +257,11 @@ async fn malformed_and_mismatched_outputs_are_caution() {
 }
 #[test]
 fn configuration_fails_closed() {
-    for p in [ReviewerProvider::Openai, ReviewerProvider::Gemini] {
+    for p in [
+        ReviewerProvider::Openai,
+        ReviewerProvider::Gemini,
+        ReviewerProvider::Anthropic,
+    ] {
         let transport = Arc::new(Script {
             requests: Mutex::new(vec![]),
             outcomes: Mutex::new(VecDeque::new()),
@@ -336,11 +367,16 @@ async fn advisory_never_replaces_gate_and_is_persisted_even_with_always_approve(
 
 #[tokio::test]
 async fn reviewer_own_reasoning_is_not_mistaken_for_verdict() {
-    for provider in [ReviewerProvider::Openai, ReviewerProvider::Gemini] {
+    for provider in [
+        ReviewerProvider::Openai,
+        ReviewerProvider::Gemini,
+        ReviewerProvider::Anthropic,
+    ] {
         let text = r#"{"verdict":"allow","reason":"ok"}"#;
         let mut reply = response(provider, text);
         let mut value: Value = serde_json::from_slice(&reply.body).unwrap();
         match provider {
+            ReviewerProvider::Anthropic => {}
             ReviewerProvider::Openai => value["output"]
                 .as_array_mut()
                 .unwrap()
@@ -358,4 +394,58 @@ async fn reviewer_own_reasoning_is_not_mistaken_for_verdict() {
         assert_eq!(review.verdict, AdvisoryVerdict::Allow);
         assert_eq!(review.reason, "ok");
     }
+}
+
+#[tokio::test]
+async fn anthropic_without_thinking_forces_submit_review() {
+    let provider = ReviewerProvider::Anthropic;
+    let transport = Arc::new(Script {
+        requests: Mutex::new(vec![]),
+        outcomes: Mutex::new(
+            vec![Ok(response(
+                provider,
+                r#"{"verdict":"allow","reason":"ok"}"#,
+            ))]
+            .into(),
+        ),
+    });
+    let reviewer = ModelCommandReviewer::with_transport(
+        ModelReviewerConfig::new(provider, "audit-model", "synthetic-auditor-credential"),
+        charter(),
+        "/workspace",
+        SecretRedactor::new(),
+        transport.clone(),
+    )
+    .unwrap();
+    let review = AdvisoryReviewer::review(&reviewer, "task", "true")
+        .await
+        .unwrap();
+    assert_eq!(review.verdict, AdvisoryVerdict::Allow);
+    let requests = transport.requests.lock().unwrap();
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(
+        body["tool_choice"],
+        json!({"type":"tool","name":"submit_review"})
+    );
+    assert!(body.get("thinking").is_none());
+}
+
+#[tokio::test]
+async fn anthropic_overload_retries_then_falls_back_safely() {
+    let provider = ReviewerProvider::Anthropic;
+    let overload = || {
+        Ok(HttpResponse::json(
+            529,
+            &json!({"error":{"message":"synthetic-auditor-credential"}}),
+        ))
+    };
+    let (reviewer, transport, delays) = setup(provider, vec![overload(), overload()], 1);
+    let review = AdvisoryReviewer::review(&reviewer, "task", "true")
+        .await
+        .unwrap();
+    assert_eq!(review.verdict, AdvisoryVerdict::Caution);
+    assert!(review.advisory);
+    assert!(!review.reason.contains("synthetic-auditor-credential"));
+    assert_eq!(transport.requests.lock().unwrap().len(), 2);
+    assert_eq!(*delays.lock().unwrap(), vec![Duration::from_secs(1)]);
 }

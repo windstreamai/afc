@@ -21,6 +21,7 @@ pub const DEFAULT_KEYCHAIN_SERVICE: &str = "afc";
 /// Keychain account name for OpenAI API credentials.
 pub const OPENAI_KEYCHAIN_ACCOUNT: &str = "openai-api-key";
 /// Keychain account name for Gemini API credentials.
+pub const ANTHROPIC_KEYCHAIN_ACCOUNT: &str = "anthropic-api-key";
 pub const GEMINI_KEYCHAIN_ACCOUNT: &str = "gemini-api-key";
 
 /// Logical provider identifier for credential lookup.
@@ -28,11 +29,13 @@ pub const GEMINI_KEYCHAIN_ACCOUNT: &str = "gemini-api-key";
 pub enum CredentialProvider {
     Openai,
     Gemini,
+    Anthropic,
 }
 
 impl CredentialProvider {
     pub fn env_vars(self) -> &'static [&'static str] {
         match self {
+            Self::Anthropic => &["ANTHROPIC_API_KEY"],
             Self::Openai => &["OPENAI_API_KEY"],
             Self::Gemini => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
         }
@@ -40,6 +43,7 @@ impl CredentialProvider {
 
     pub fn keychain_account(self) -> &'static str {
         match self {
+            Self::Anthropic => ANTHROPIC_KEYCHAIN_ACCOUNT,
             Self::Openai => OPENAI_KEYCHAIN_ACCOUNT,
             Self::Gemini => GEMINI_KEYCHAIN_ACCOUNT,
         }
@@ -47,6 +51,7 @@ impl CredentialProvider {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Anthropic => "anthropic",
             Self::Openai => "openai",
             Self::Gemini => "gemini",
         }
@@ -198,7 +203,12 @@ where
 /// plus any other present provider environment variables.
 pub fn build_active_secret_redactor(active_secret: &str) -> SecretRedactor {
     let mut redactor = SecretRedactor::with_secrets([active_secret]);
-    for env_name in ["OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"] {
+    for env_name in [
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "ANTHROPIC_API_KEY",
+    ] {
         if let Ok(val) = std::env::var(env_name) {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
@@ -240,6 +250,54 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    #[test]
+    fn anthropic_env_first_keychain_fallback_and_disabled() {
+        let provider = CredentialProvider::Anthropic;
+        let options = CredentialOptions::default();
+        let env = resolve_provider_credential_with(
+            provider,
+            &options,
+            |name| {
+                assert_eq!(name, "ANTHROPIC_API_KEY");
+                Some("synthetic-env-value".into())
+            },
+            |_, _| panic!("env must win"),
+        )
+        .unwrap();
+        assert_eq!(env.source, CredentialSource::EnvVar("ANTHROPIC_API_KEY"));
+        let keychain = resolve_provider_credential_with(
+            provider,
+            &options,
+            |_| None,
+            |service, account| {
+                assert_eq!(service, "afc");
+                assert_eq!(account, "anthropic-api-key");
+                Ok(Some("synthetic-keychain-value".into()))
+            },
+        )
+        .unwrap();
+        assert_eq!(keychain.secret, "synthetic-keychain-value");
+        assert!(!format!("{keychain:?}").contains(&keychain.secret));
+        assert!(
+            !build_active_secret_redactor(&keychain.secret)
+                .redact(&keychain.secret)
+                .contains(&keychain.secret)
+        );
+        let disabled = CredentialOptions {
+            use_keychain: false,
+            ..options
+        };
+        let err = resolve_provider_credential_with(
+            provider,
+            &disabled,
+            |_| None,
+            |_, _| panic!("disabled"),
+        )
+        .unwrap_err();
+        assert!(err.contains("ANTHROPIC_API_KEY"));
+        assert!(err.contains("--no-keychain"));
+    }
 
     #[test]
     fn env_takes_precedence_over_keychain_without_invoking_keychain() {

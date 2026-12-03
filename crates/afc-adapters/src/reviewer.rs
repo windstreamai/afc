@@ -22,6 +22,7 @@ use crate::{
 pub enum ReviewerProvider {
     Openai,
     Gemini,
+    Anthropic,
 }
 
 /// Explicit provider/model configuration. Secrets are deliberately not Debug.
@@ -43,6 +44,10 @@ impl ModelReviewerConfig {
         api_key: impl Into<String>,
     ) -> Self {
         let (endpoint, endpoint_policy) = match provider {
+            ReviewerProvider::Anthropic => (
+                crate::DEFAULT_ANTHROPIC_MESSAGES_ENDPOINT,
+                EndpointPolicy::anthropic_official(),
+            ),
             ReviewerProvider::Openai => (
                 crate::DEFAULT_OPENAI_RESPONSES_ENDPOINT,
                 EndpointPolicy::openai_official(),
@@ -120,7 +125,7 @@ impl ModelCommandReviewer {
             });
         }
         config.endpoint = match config.provider {
-            ReviewerProvider::Openai => config
+            ReviewerProvider::Openai | ReviewerProvider::Anthropic => config
                 .endpoint_policy
                 .validate(&config.endpoint)
                 .map_err(map_error)?
@@ -241,6 +246,9 @@ impl ModelClient for ReviewClient {
             return Err(malformed());
         };
         let mut body = match c.provider {
+            ReviewerProvider::Anthropic => {
+                json!({"model":c.model,"system":[{"type":"text","text":charter},{"type":"text","text":request.channels.protocol}],"messages":[{"role":"user","content":[{"type":"text","text":content}]}],"max_tokens":16384,"tools":[{"name":"submit_review","description":"Submit an advisory verdict", "input_schema":schema()}],"tool_choice":{"type":"tool","name":"submit_review"}})
+            }
             ReviewerProvider::Openai => {
                 json!({"model":c.model,"store":false,"instructions":charter,"input":[{"role":"developer","content":request.channels.protocol},{"role":"user","content":content}],"text":{"format":{"type":"json_schema","name":"command_review","strict":true,"schema":schema()}}})
             }
@@ -250,6 +258,9 @@ impl ModelClient for ReviewClient {
         };
         if let Some(effort) = c.effort {
             match c.provider {
+                ReviewerProvider::Anthropic => {
+                    crate::anthropic::apply_thinking(&mut body, c.effort, &c.supported_efforts)?
+                }
                 ReviewerProvider::Openai => body["reasoning"] = json!({"effort":effort.as_str()}),
                 ReviewerProvider::Gemini => {
                     body["generationConfig"]["thinkingConfig"] =
@@ -263,6 +274,9 @@ impl ModelClient for ReviewClient {
             c.timeout,
         );
         let http = match c.provider {
+            ReviewerProvider::Anthropic => http
+                .with_header("x-api-key", &c.api_key)
+                .with_header("anthropic-version", crate::DEFAULT_ANTHROPIC_VERSION),
             ReviewerProvider::Openai => http.with_bearer_token(&c.api_key),
             ReviewerProvider::Gemini => http.with_header("x-goog-api-key", &c.api_key),
         };
@@ -274,7 +288,23 @@ impl ModelClient for ReviewClient {
             });
         }
         let value: Value = serde_json::from_slice(&response.body).map_err(|_| malformed())?;
+        let anthropic_text;
         let (model, text) = match c.provider {
+            ReviewerProvider::Anthropic => {
+                if value["stop_reason"] != "tool_use" {
+                    return Err(malformed());
+                }
+                let blocks = value["content"].as_array().ok_or_else(malformed)?;
+                let tools: Vec<_> = blocks.iter().filter(|b| b["type"] == "tool_use").collect();
+                if tools.len() != 1
+                    || tools[0]["name"] != "submit_review"
+                    || !tools[0]["input"].is_object()
+                {
+                    return Err(malformed());
+                }
+                anthropic_text = tools[0]["input"].to_string();
+                (value["model"].as_str(), Some(anthropic_text.as_str()))
+            }
             ReviewerProvider::Openai => {
                 if value["status"] != "completed" {
                     return Err(malformed());
@@ -313,7 +343,13 @@ impl ModelClient for ReviewClient {
                 )
             }
         };
-        if model != Some(c.model.as_str()) {
+        let model_ok = match (c.provider, model) {
+            (ReviewerProvider::Anthropic, Some(returned)) => {
+                crate::anthropic::model_matches(&c.model, returned, false)
+            }
+            (_, returned) => returned == Some(c.model.as_str()),
+        };
+        if !model_ok {
             return Err(AfcError::ModelMismatch {
                 requested: c.model.clone(),
                 returned: model.unwrap_or("<missing>").into(),

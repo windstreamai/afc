@@ -427,3 +427,27 @@ fn reviewer_missing_credential_fails_before_network() {
     assert!(error.contains("GEMINI_API_KEY"));
     assert!(!error.contains("synthetic-primary-credential"));
 }
+
+#[test]
+fn anthropic_help_and_missing_credential_fail_closed() {
+    let out = afc_bin().args(["run", "--help"]).output().unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("anthropic"));
+    let out = afc_bin()
+        .env_remove("ANTHROPIC_API_KEY")
+        .args([
+            "run",
+            "--no-keychain",
+            "--provider",
+            "anthropic",
+            "--model",
+            "claude-test",
+            "list files",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("ANTHROPIC_API_KEY"));
+    assert!(err.contains("--no-keychain"));
+}
