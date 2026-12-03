@@ -230,7 +230,13 @@ fn encode_turn_item(item: &TurnItem) -> AfcResult<Option<Value>> {
         }
         TurnItem::ToolCall { call_id, tool } => {
             let (name, args_value) = match tool {
-                CodeToolCall::Exec { command } => (EXEC_TOOL_NAME, json!({ "command": command })),
+                CodeToolCall::Exec {
+                    command,
+                    timeout_secs,
+                } => (
+                    EXEC_TOOL_NAME,
+                    json!({ "command": command, "timeout_secs": timeout_secs }),
+                ),
                 CodeToolCall::Finish(payload) => (
                     FINISH_TOOL_NAME,
                     json!({
@@ -293,6 +299,8 @@ fn encode_turn_item(item: &TurnItem) -> AfcResult<Option<Value>> {
 #[serde(deny_unknown_fields)]
 struct ExecWireArgs {
     command: String,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -483,6 +491,7 @@ pub fn decode_responses_response(raw: &Value, expected_model: &str) -> AfcResult
                             })?;
                         CodeToolCall::Exec {
                             command: parsed.command,
+                            timeout_secs: parsed.timeout_secs,
                         }
                     }
                     FINISH_TOOL_NAME => {

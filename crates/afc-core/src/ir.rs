@@ -138,13 +138,33 @@ pub struct FinishPayload {
 #[serde(tag = "name", content = "arguments", rename_all = "snake_case")]
 pub enum CodeToolCall {
     /// Execute a Bash command in a fresh shell rooted at workspace `cwd`.
-    Exec { command: String },
+    Exec {
+        command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_secs: Option<u64>,
+    },
     /// Declare the task complete with a structured summary and verification report.
     /// Must be the sole tool call in its turn.
     Finish(FinishPayload),
 }
 
 impl CodeToolCall {
+    /// Creates an exec call using the operator's default timeout.
+    pub fn exec(command: impl Into<String>) -> Self {
+        Self::Exec {
+            command: command.into(),
+            timeout_secs: None,
+        }
+    }
+
+    /// Creates an exec call requesting an operator-bounded timeout in seconds.
+    pub fn exec_with_timeout(command: impl Into<String>, timeout_secs: u64) -> Self {
+        Self::Exec {
+            command: command.into(),
+            timeout_secs: Some(timeout_secs),
+        }
+    }
+
     /// Returns `"exec"` or `"finish"`.
     pub fn tool_name(&self) -> &'static str {
         match self {
@@ -161,7 +181,7 @@ impl CodeToolCall {
     /// Returns the command string when this call is `Exec`.
     pub fn as_exec(&self) -> Option<&str> {
         match self {
-            Self::Exec { command } => Some(command.as_str()),
+            Self::Exec { command, .. } => Some(command.as_str()),
             Self::Finish(_) => None,
         }
     }

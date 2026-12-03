@@ -209,6 +209,7 @@ Use `--keychain-service <SERVICE>` to read from a different Keychain service, or
 | `-C, --cwd <DIR>` | `.` | Workspace root for command execution and ancestor `AGENTS.md` loading |
 | `--max-steps <N>` | `20` | Maximum agent turns before stopping |
 | `--max-output-tokens <N>` | unset | Optional per-turn output token limit |
+| `--max-exec-timeout-secs <SECONDS>` | `1800` | Operator ceiling for model-requested `exec.timeout_secs` (`>= 1`); omitted/null requests use the default 60-second command timeout |
 | `--timeout-secs <SECONDS>` | `120` | Per-turn HTTP timeout (`>= 1`) |
 | `--retries <N>` | `0` | Retry attempts for retryable model transport errors only (`1s`–`30s` backoff) |
 | `--endpoint <URL>` | provider default | Endpoint override validated by provider `EndpointPolicy` |

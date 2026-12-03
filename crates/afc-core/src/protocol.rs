@@ -63,7 +63,15 @@ pub fn validate_call_id(id: &str) -> AfcResult<()> {
 /// Validates a single [`CodeToolCall`] according to fail-closed `code` space rules.
 pub fn validate_tool_call(tool: &CodeToolCall) -> AfcResult<()> {
     match tool {
-        CodeToolCall::Exec { command } => {
+        CodeToolCall::Exec {
+            command,
+            timeout_secs,
+        } => {
+            if *timeout_secs == Some(0) {
+                return Err(AfcError::InvalidProtocol(
+                    "exec.timeout_secs must be >= 1 when provided".to_string(),
+                ));
+            }
             if command.trim().is_empty() {
                 return Err(AfcError::InvalidProtocol(
                     "exec.command must be a non-empty, non-whitespace string".to_string(),
@@ -406,6 +414,7 @@ pub fn code_space_protocol_prompt(cwd: &str, extra_note: Option<&str>) -> String
          \n\
          Execution rules:\n\
          - Every turn must include at least one tool call (`exec` or `finish`). Plain text and Markdown are explanatory only and are never executed.\n\
+         - `exec` accepts optional `timeout_secs` (clamped to the operator ceiling) for long builds/tests/waits instead of polling.\n\
          - Each `exec` command runs in a fresh `/bin/bash -c` process starting in the working directory; shell state does not persist across calls.\n\
          - `exec` runs with an isolated environment allowlist and secret redaction, but is NOT an OS sandbox; treat all commands with care and respect operator approval.\n\
          - When work is complete, call `finish` as the SOLE tool call in the final turn with an accurate summary and concrete verification. Never claim verification you did not perform.\n\
@@ -436,9 +445,13 @@ pub fn exec_tool_json_schema() -> Value {
                 "command": {
                     "type": "string",
                     "description": "The non-empty Bash command to execute."
+                },
+                "timeout_secs": {
+                    "type": ["integer", "null"],
+                    "description": "Optional per-command wall-clock timeout in seconds (>= 1), clamped to the operator ceiling. Omit or pass null to use the default timeout."
                 }
             },
-            "required": ["command"],
+            "required": ["command", "timeout_secs"],
             "additionalProperties": false
         }
     })

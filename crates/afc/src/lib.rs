@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub use afc_adapters::anthropic::{
     ANTHROPIC_PROVIDER_ID, AnthropicConfig, AnthropicMessagesAdapter, AnthropicWireOptions,
@@ -115,6 +116,7 @@ pub struct CodeSpaceRunner {
     extra_instructions_path: Option<PathBuf>,
     extra_protocol_note: Option<String>,
     redactor: SecretRedactor,
+    max_exec_timeout: Duration,
     max_steps: u32,
     max_output_tokens: Option<u32>,
     reasoning_effort: Option<ReasoningEffort>,
@@ -148,6 +150,7 @@ impl CodeSpaceRunner {
             extra_instructions_path: None,
             extra_protocol_note: None,
             redactor: SecretRedactor::new(),
+            max_exec_timeout: afc_core::DEFAULT_MAX_EXEC_TIMEOUT,
             max_steps: 20,
             max_output_tokens: None,
             reasoning_effort: None,
@@ -155,6 +158,13 @@ impl CodeSpaceRunner {
             run_id: None,
             control: None,
         }
+    }
+
+    /// Sets the timeout ceiling for model requests on the built-in shell executor.
+    /// Custom executors retain their own timeout policy.
+    pub fn with_max_exec_timeout(mut self, timeout: Duration) -> Self {
+        self.max_exec_timeout = timeout;
+        self
     }
 
     pub fn with_charter(
@@ -317,7 +327,9 @@ impl CodeSpaceRunner {
         let executor: Arc<dyn CommandExecutor> = match &self.executor {
             Some(exec) => Arc::clone(exec),
             None => Arc::new(ShellExecutor::new(
-                ShellExecutorConfig::new(&self.cwd).with_redactor(self.redactor.clone()),
+                ShellExecutorConfig::new(&self.cwd)
+                    .with_max_timeout(self.max_exec_timeout)
+                    .with_redactor(self.redactor.clone()),
             )),
         };
 

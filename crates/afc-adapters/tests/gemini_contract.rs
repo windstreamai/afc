@@ -189,6 +189,7 @@ fn gemini_encode_preserves_three_channels_strict_tools_effort_and_thought_signat
     req.items.push(TurnItem::ToolCall {
         call_id: "call_1".to_string(),
         tool: CodeToolCall::Exec {
+            timeout_secs: None,
             command: "ls -la".to_string(),
         },
     });
@@ -327,7 +328,7 @@ fn gemini_decode_roundtrips_thoughts_generates_deterministic_call_ids_and_fails_
     let call_id = match &decoded.items[2] {
         TurnItem::ToolCall {
             call_id,
-            tool: CodeToolCall::Exec { command },
+            tool: CodeToolCall::Exec { command, .. },
         } => {
             assert_eq!(command, "ls");
             call_id.clone()

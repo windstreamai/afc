@@ -37,11 +37,29 @@ impl FixtureTurn {
 
     /// Convenience constructor for a single `exec` tool call turn.
     pub fn exec(call_id: impl Into<String>, command: impl Into<String>) -> Self {
+        Self::exec_with_optional_timeout(call_id, command, None)
+    }
+
+    /// Convenience constructor for an exec turn with a requested timeout.
+    pub fn exec_with_timeout(
+        call_id: impl Into<String>,
+        command: impl Into<String>,
+        timeout_secs: u64,
+    ) -> Self {
+        Self::exec_with_optional_timeout(call_id, command, Some(timeout_secs))
+    }
+
+    fn exec_with_optional_timeout(
+        call_id: impl Into<String>,
+        command: impl Into<String>,
+        timeout_secs: Option<u64>,
+    ) -> Self {
         Self::response(TurnResponse {
             model: String::new(),
             items: vec![TurnItem::ToolCall {
                 call_id: call_id.into(),
                 tool: CodeToolCall::Exec {
+                    timeout_secs,
                     command: command.into(),
                 },
             }],

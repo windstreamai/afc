@@ -181,8 +181,15 @@ pub fn encode_anthropic_request(
             }
             TurnItem::ToolCall { call_id, tool } => {
                 let (name, input) = match tool {
-                    afc_core::CodeToolCall::Exec { command } => {
-                        ("exec", json!({"command":command}))
+                    afc_core::CodeToolCall::Exec {
+                        command,
+                        timeout_secs,
+                    } => {
+                        let mut args = json!({ "command": command });
+                        if let Some(secs) = timeout_secs {
+                            args["timeout_secs"] = json!(secs);
+                        }
+                        ("exec", args)
                     }
                     afc_core::CodeToolCall::Finish(p) => (
                         "finish",
@@ -225,6 +232,13 @@ pub fn encode_anthropic_request(
         .into_iter()
         .map(|t| {
             let mut schema = t["parameters"].clone();
+            if t["name"] == "exec" {
+                schema["required"] = json!(["command"]);
+                schema["properties"]["timeout_secs"] = json!({
+                    "type": "integer", "minimum": 1,
+                    "description": "Optional per-command timeout in seconds (>= 1), clamped to the operator ceiling."
+                });
+            }
             if t["name"] == "finish" {
                 schema["required"] = json!(["summary", "verification"]);
             }
