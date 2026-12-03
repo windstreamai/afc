@@ -95,3 +95,44 @@ Key `afc run` options and security defaults:
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
+
+### Independent cross-provider advisory command review
+
+Optionally audit each proposed shell command with a separate model, even from a
+different provider:
+
+```bash
+afc run --provider openai --model PRIMARY_MODEL \
+  --reviewer-provider gemini --reviewer-model AUDITOR_MODEL \
+  --reviewer-effort high --no-keychain 'Inspect and test this workspace'
+```
+
+Set provider credentials in `OPENAI_API_KEY` and/or `GEMINI_API_KEY`
+(`GOOGLE_API_KEY` fallback). The reviewer uses the same env-first, read-only macOS
+Keychain lookup (`--keychain-service`, `--no-keychain`); there is no reviewer API
+key flag. Both credentials are registered for secret redaction immediately.
+
+The auditor receives only the active canonical charter (including id/revision),
+user task, workspace cwd and proposed command: never the primary conversation,
+project instructions or opaque reasoning trace. OpenAI uses Responses with
+`store: false` and Bearer header auth; Gemini uses `generateContent` with header-only
+`x-goog-api-key` auth. Both require a structured allow/caution/block verdict and
+model confirmation. Unsupported configured effort fails closed.
+
+`--reviewer-provider` and `--reviewer-model` must be supplied together.
+`--reviewer-effort` defaults to primary `--effort` (or omitted under `--no-effort`);
+`--reviewer-endpoint` optionally overrides the provider-policy-validated endpoint.
+Both optional flags require the provider/model pair. `--timeout-secs` and
+`--retries` also apply to the auditor (default zero retries; transient transport
+errors only, bounded 1–30 second backoff).
+
+Reviews are **strictly advisory**: even `allow` cannot bypass the approval gate,
+and `block` never silently suppresses an explicitly approved command. Unavailable
+or malformed auditors produce a redacted `caution`, not an implicit allow or a
+failed run. Verdicts and reasons appear in the approval prompt, live stderr and
+persisted `RunState.reviews`, including under `--yes`. `--json` silences progress
+and retry notices, not review recording. `afc run` and `afc inspect` show a
+`Reviews (N)` section when reviews exist. `ModelCommandReviewer` is also exported
+from `afc-adapters` and `afc`, implements the existing charter/core reviewer seams,
+and supports injectable `HttpTransport`, retry sleeper and redacted observer for
+fully offline testing.

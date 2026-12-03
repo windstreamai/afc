@@ -20,6 +20,9 @@ pub use afc_adapters::{
     SessionIdPolicy, TurnHandler, TurnHandlerConfig, build_gemini_endpoint, decode_gemini_response,
     encode_gemini_request, validate_gemini_model_name,
 };
+pub use afc_adapters::{
+    ModelCommandReviewer, ModelReviewerConfig, ReviewerProvider, decode_review_verdict,
+};
 pub use afc_charter::{
     CharterAuthorityMode, CharterReceipt, CharterSpec, CommandReview, CommandReviewRequest,
     CommandReviewer, ComposedChannels, PromptComposer, ReviewVerdict, load_project_instructions,

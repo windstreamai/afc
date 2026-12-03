@@ -363,3 +363,67 @@ fn cli_retries_accepts_u32_only() {
         assert!(String::from_utf8_lossy(&out.stderr).contains("--retries"));
     }
 }
+
+#[test]
+fn reviewer_flags_require_complete_configuration() {
+    for flags in [
+        vec!["--reviewer-provider", "openai"],
+        vec!["--reviewer-model", "auditor"],
+        vec!["--reviewer-effort", "high"],
+        vec!["--reviewer-endpoint", "https://api.openai.com/v1/responses"],
+    ] {
+        let output = afc_bin()
+            .args([
+                "run",
+                "--provider",
+                "openai",
+                "--model",
+                "primary",
+                "--no-keychain",
+            ])
+            .args(flags)
+            .arg("task")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("required"));
+    }
+    let help = afc_bin().args(["run", "--help"]).output().unwrap();
+    let help = String::from_utf8_lossy(&help.stdout);
+    for flag in [
+        "--reviewer-provider",
+        "--reviewer-model",
+        "--reviewer-effort",
+        "--reviewer-endpoint",
+    ] {
+        assert!(help.contains(flag));
+    }
+    assert!(!help.contains("--reviewer-api-key"));
+}
+
+#[test]
+fn reviewer_missing_credential_fails_before_network() {
+    let output = afc_bin()
+        .env("OPENAI_API_KEY", "synthetic-primary-credential")
+        .env_remove("GEMINI_API_KEY")
+        .env_remove("GOOGLE_API_KEY")
+        .args([
+            "run",
+            "--provider",
+            "openai",
+            "--model",
+            "primary",
+            "--reviewer-provider",
+            "gemini",
+            "--reviewer-model",
+            "auditor",
+            "--no-keychain",
+            "task",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("GEMINI_API_KEY"));
+    assert!(!error.contains("synthetic-primary-credential"));
+}

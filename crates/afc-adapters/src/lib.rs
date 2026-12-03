@@ -20,6 +20,7 @@ pub mod gemini;
 pub mod handler;
 pub mod openai;
 pub mod retry;
+pub mod reviewer;
 pub mod transport;
 
 pub use fixture::{FixtureAdapter, FixtureTurn};
@@ -47,4 +48,8 @@ pub use retry::{RetryModelClient, RetryPolicy};
 pub use transport::{
     BoxFuture, EndpointPolicy, HttpRequest, HttpResponse, HttpTransport, ReqwestTransport,
     TransportError,
+};
+
+pub use reviewer::{
+    ModelCommandReviewer, ModelReviewerConfig, ReviewerProvider, decode_review_verdict,
 };
