@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'release/*']
+  pull_request:
+    branches: [main, 'release/*']
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          test -n "$toolchain"
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt --component clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Workspace tests
+        run: cargo test --workspace
+      - name: OSS hygiene check
+        run: cargo test -p afc --test oss_hygiene
+      # These smoke checks use local fixtures, not live model APIs or credentials.
+      - name: Fixture demo
+        run: cargo run -p afc -- demo
+      - name: Charter deployment example
+        run: cargo run -p charter-deployment
+
+  dco:
+    name: DCO
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check every non-merge commit for a DCO trailer
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          commits=$(git rev-list --no-merges "$BASE_SHA..$HEAD_SHA")
+          failed=0
+          for commit in $commits; do
+            if ! git show -s --format=%B "$commit" |
+              git interpret-trailers --parse |
+              grep -Eiq '^Signed-off-by: [^<>[:space:]][^<>]* <[^<>[:space:]@]+@[^<>[:space:]@]+>$'; then
+              echo "::error::Commit $commit lacks a valid Signed-off-by: Name <email> trailer (see CONTRIBUTING.md)."
+              failed=1
+            fi
+          done
+          exit "$failed"

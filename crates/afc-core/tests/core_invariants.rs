@@ -855,6 +855,32 @@ fn redactor_scrubs_active_secrets_and_patterns_while_preserving_non_secrets() {
 }
 
 #[test]
+fn redactor_preserves_rust_paths_yaml_booleans_and_markdown_punctuation() {
+    let redactor = SecretRedactor::new();
+
+    let benign = concat!(
+        "test credentials::tests::resolves_env_first ... ok\n",
+        "persist-credentials: false\n",
+        "require_token: true\n",
+        "- [ ] **Smoke checks pass without live credentials:** `cargo test`\n"
+    );
+    assert_eq!(redactor.redact(benign), benign);
+
+    let sensitive = concat!(
+        "Authorization: Bearer sk-proj-1234567890abcdef1234567890\n",
+        "persist-credentials: live_secret_value_12345\n",
+        "api_key: literal_secret_98765\n"
+    );
+    let scrubbed = redactor.redact(sensitive);
+    assert!(!scrubbed.contains("sk-proj-1234567890abcdef1234567890"));
+    assert!(!scrubbed.contains("live_secret_value_12345"));
+    assert!(!scrubbed.contains("literal_secret_98765"));
+    assert!(scrubbed.contains("Authorization: Bearer [REDACTED]"));
+    assert!(scrubbed.contains("persist-credentials: [REDACTED]"));
+    assert!(scrubbed.contains("api_key: [REDACTED]"));
+}
+
+#[test]
 fn truncate_utf8_never_splits_multibyte_characters() {
     let text = "héllo 🌍 world 🚀 rust";
     for max in 0..=text.len() + 5 {
