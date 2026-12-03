@@ -11,8 +11,8 @@ use afc::{
     AlwaysApprove, ApprovalGate, CharterAuthorityMode, CharterReceiptRef, CharterSpec,
     CodeSpaceRunner, EventSink, FixtureAdapter, FixtureTurn, GeminiConfig,
     GeminiGenerateContentAdapter, JsonRunStore, ModelClient, NoopEventSink, OpenAiConfig,
-    OpenAiResponsesAdapter, PromptApprovalGate, ReasoningEffort, RunState, SecretRedactor,
-    TurnItem, validate_gemini_model_name,
+    OpenAiResponsesAdapter, PromptApprovalGate, ReasoningEffort, RetryModelClient, RetryPolicy,
+    RunState, SecretRedactor, TurnItem, validate_gemini_model_name,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use credentials::{
@@ -100,6 +100,9 @@ enum Commands {
         /// Per-turn HTTP request timeout in seconds (must be >= 1).
         #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..))]
         timeout_secs: u64,
+        /// Additional query attempts for retryable transport errors only (1s backoff, capped at 30s).
+        #[arg(long, default_value_t = 0)]
+        retries: u32,
         /// Optional endpoint override (validated strictly by the provider's EndpointPolicy).
         #[arg(long)]
         endpoint: Option<String>,
@@ -195,6 +198,7 @@ async fn run_live(
     max_steps: u32,
     max_output_tokens: Option<u32>,
     timeout_secs: u64,
+    retries: u32,
     endpoint: Option<String>,
     charter_path: Option<PathBuf>,
     output_dir: Option<PathBuf>,
@@ -265,6 +269,16 @@ async fn run_live(
                 .map_err(|err| format!("invalid Gemini endpoint configuration: {err}"))?;
             Arc::new(adapter)
         }
+    };
+
+    let model_client: Arc<dyn ModelClient> = if retries > 0 {
+        let mut client = RetryModelClient::new(model_client, RetryPolicy::new(retries));
+        if !json_output {
+            client = client.with_observer(redactor.clone(), |line| eprintln!("{line}"));
+        }
+        Arc::new(client)
+    } else {
+        model_client
     };
 
     let approval: Arc<dyn ApprovalGate> = if yes {
@@ -556,6 +570,7 @@ async fn main() -> ExitCode {
             max_steps,
             max_output_tokens,
             timeout_secs,
+            retries,
             endpoint,
             charter,
             output_dir,
@@ -574,6 +589,7 @@ async fn main() -> ExitCode {
                 max_steps,
                 max_output_tokens,
                 timeout_secs,
+                retries,
                 endpoint,
                 charter,
                 output_dir,

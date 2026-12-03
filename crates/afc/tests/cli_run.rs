@@ -21,6 +21,7 @@ fn cli_run_help_documents_flags_and_has_no_api_key_flag() {
         "--cwd",
         "--max-steps",
         "--max-output-tokens",
+        "--retries",
         "--timeout-secs",
         "--endpoint",
         "--charter",
@@ -288,4 +289,77 @@ fn cli_run_rejects_disallowed_model_in_charter_before_network() {
         stderr.contains("not permitted by charter"),
         "expected charter model denial, got: {stderr}"
     );
+}
+
+#[tokio::test]
+async fn retry_progress_redacts_active_secrets_and_never_reexecutes_commands() {
+    use afc::{
+        AlwaysApprove, CodeSpaceRunner, FixtureAdapter, FixtureTurn, RetryModelClient, RetryPolicy,
+        RunStatus, SecretRedactor,
+    };
+    use std::sync::{Arc, Mutex};
+
+    let tmp = tempfile::tempdir().unwrap();
+    // A neutral synthetic value without a recognized credential prefix ensures
+    // this exercises active-secret registration, not just pattern redaction.
+    let active_secret = "synthetic-retry-credential";
+    let fixture = Arc::new(FixtureAdapter::new([
+        FixtureTurn::exec("exec-once", "printf 'once\\n' >> executions.txt"),
+        FixtureTurn::TransportError {
+            retryable: true,
+            message: format!("503 {active_secret}\nupstream unavailable"),
+        },
+        FixtureTurn::finish("done", "completed", "verified", vec![]),
+    ]));
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let captured = lines.clone();
+    let client = RetryModelClient::new(fixture.clone(), RetryPolicy::new(3))
+        .with_sleeper(|_| Box::pin(async {}))
+        .with_observer(SecretRedactor::with_secrets([active_secret]), move |line| {
+            captured.lock().unwrap().push(line.to_owned());
+        });
+    let state = CodeSpaceRunner::new(
+        tmp.path(),
+        "fixture",
+        Arc::new(client),
+        Arc::new(AlwaysApprove),
+    )
+    .run("Execute once then finish")
+    .await
+    .unwrap();
+    assert_eq!(state.status, RunStatus::Completed);
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("executions.txt")).unwrap(),
+        "once\n"
+    );
+    let requests = fixture.recorded_requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[1], requests[2]);
+    let lines = lines.lock().unwrap();
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].starts_with("[retry 1/3] transient transport error (503 "));
+    assert!(lines[0].ends_with("retrying in 1s..."));
+    assert!(lines[0].contains("[REDACTED]"));
+    assert!(!lines[0].contains(active_secret));
+    assert!(!lines[0].contains('\n'));
+}
+
+#[test]
+fn cli_retries_accepts_u32_only() {
+    for invalid in ["-1", "4294967296", "many"] {
+        let out = afc_bin()
+            .args([
+                "run",
+                "--provider",
+                "openai",
+                "--model",
+                "fixture",
+                &format!("--retries={invalid}"),
+                "task",
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--retries"));
+    }
 }

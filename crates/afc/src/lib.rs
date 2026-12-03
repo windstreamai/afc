@@ -16,9 +16,9 @@ pub use afc_core as core;
 pub use afc_adapters::{
     DEFAULT_GEMINI_BASE_ENDPOINT, EndpointPolicy, FixtureAdapter, FixtureTurn, GEMINI_PROVIDER_ID,
     GatewayAdapter, GatewayConfig, GeminiConfig, GeminiGenerateContentAdapter, GeminiWireOptions,
-    HandlerTransport, OpenAiConfig, OpenAiResponsesAdapter, SessionIdPolicy, TurnHandler,
-    TurnHandlerConfig, build_gemini_endpoint, decode_gemini_response, encode_gemini_request,
-    validate_gemini_model_name,
+    HandlerTransport, OpenAiConfig, OpenAiResponsesAdapter, RetryModelClient, RetryPolicy,
+    SessionIdPolicy, TurnHandler, TurnHandlerConfig, build_gemini_endpoint, decode_gemini_response,
+    encode_gemini_request, validate_gemini_model_name,
 };
 pub use afc_charter::{
     CharterAuthorityMode, CharterReceipt, CharterSpec, CommandReview, CommandReviewRequest,
