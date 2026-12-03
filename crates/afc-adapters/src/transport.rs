@@ -124,6 +124,15 @@ impl EndpointPolicy {
         }
     }
 
+    /// Official Anthropic Messages endpoint or a loopback relay on the same path.
+    pub fn anthropic_official() -> Self {
+        Self {
+            allowed_hosts: vec!["api.anthropic.com".into()],
+            exact_path: Some("/v1/messages".into()),
+            ..Self::openai_official()
+        }
+    }
+
     /// Policy permitting only the official Gemini `generateContent` endpoint
     /// (`https://generativelanguage.googleapis.com/v1beta/models/...`) or a local
     /// development relay on `/v1beta/models/...`.

@@ -136,3 +136,31 @@ and retry notices, not review recording. `afc run` and `afc inspect` show a
 from `afc-adapters` and `afc`, implements the existing charter/core reviewer seams,
 and supports injectable `HttpTransport`, retry sleeper and redacted observer for
 fully offline testing.
+
+### Anthropic Messages API
+
+Use an explicit Anthropic model with an environment credential or read-only macOS
+Keychain fallback (default service `afc`):
+
+```bash
+security add-generic-password -U -s afc -a anthropic-api-key -w
+afc run --provider anthropic --model claude-sonnet-4-5 --effort high "Run tests and fix failures"
+# Alternatively, set ANTHROPIC_API_KEY in your environment; it takes precedence.
+# --no-keychain disables Keychain lookup; --keychain-service selects another service.
+```
+
+Independent advisory review can use a different provider from the coding model:
+
+```bash
+afc run --provider openai --model gpt-5-codex \
+  --reviewer-provider anthropic --reviewer-model claude-sonnet-4-5 "Review and test changes"
+```
+
+Anthropic requests use `/v1/messages`, `x-api-key`, and version `2023-06-01`.
+Charter, protocol, and project instructions remain separate system blocks.
+Extended thinking uses `tool_choice: auto` (forced tool choice is incompatible
+with thinking); AFC still rejects text-only turns and requires bounded `exec` or
+`finish` calls. Without reasoning effort (`--no-effort`), tool choice is `any`.
+Only Anthropic-scoped signed thinking blocks are replayed to Anthropic.
+Reviews remain advisory and never grant execution authority. No live API calls
+are made by tests or default demo commands.

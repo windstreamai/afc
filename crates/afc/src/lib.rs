@@ -9,6 +9,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub use afc_adapters::anthropic::{
+    ANTHROPIC_PROVIDER_ID, AnthropicConfig, AnthropicMessagesAdapter, AnthropicWireOptions,
+    DEFAULT_ANTHROPIC_MESSAGES_ENDPOINT, DEFAULT_ANTHROPIC_VERSION, decode_anthropic_response,
+    decode_anthropic_response_with_options, encode_anthropic_request,
+};
+
 pub use afc_adapters as adapters;
 pub use afc_charter as charter;
 pub use afc_core as core;

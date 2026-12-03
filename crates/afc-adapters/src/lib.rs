@@ -53,3 +53,10 @@ pub use transport::{
 pub use reviewer::{
     ModelCommandReviewer, ModelReviewerConfig, ReviewerProvider, decode_review_verdict,
 };
+
+pub mod anthropic;
+pub use anthropic::{
+    ANTHROPIC_PROVIDER_ID, AnthropicConfig, AnthropicMessagesAdapter, AnthropicWireOptions,
+    DEFAULT_ANTHROPIC_MESSAGES_ENDPOINT, DEFAULT_ANTHROPIC_VERSION, decode_anthropic_response,
+    decode_anthropic_response_with_options, encode_anthropic_request,
+};
