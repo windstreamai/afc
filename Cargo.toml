@@ -1,0 +1,32 @@
+[workspace]
+members = [
+    "crates/afc-core",
+    "crates/afc-charter",
+    "crates/afc-adapters",
+    "crates/afc",
+    "examples/charter-deployment",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.100.1"
+
+[workspace.dependencies]
+afc-core = { path = "crates/afc-core", version = "0.1.0" }
+afc-charter = { path = "crates/afc-charter", version = "0.1.0" }
+afc-adapters = { path = "crates/afc-adapters", version = "0.1.0" }
+
+async-trait = "0.1"
+clap = { version = "4", features = ["derive"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "io-util", "sync", "fs"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
