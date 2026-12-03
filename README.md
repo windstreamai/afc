@@ -2,7 +2,7 @@
 
 **AFC** is a headless coding harness inspired by Wind Stream's `wind-code` harness, designed primarily to run in sandboxed, autonomous environments—in contrast to interactive coding harnesses like Agy, Codex, and Claude Code.
 
-The model gets a bounded `code` space with only two tools: **`exec`** (shell commands) and **`finish`** (`summary`, `verification`, `changed_files`). Plain text replies are rejected. The result is a single static Rust binary (and Apache-2.0 Rust library workspace) that executes a task, verifies it, and exits with a structured, secret-redacted report.
+The model gets a bounded `code` space with only two tools: **`exec`** (shell commands) and **`finish`** (`summary`, `verification`, `changed_files`). Plain text replies are rejected. The result is a single static Rust binary (and embeddable Rust library workspace) that executes a task, verifies it, and exits with a structured, secret-redacted report.
 
 ---
 
@@ -230,11 +230,11 @@ Use `--keychain-service <SERVICE>` to read from a different Keychain service, or
 
 ## Library & Workspace Architecture
 
-AFC is structured as a library-first Rust workspace (Edition 2024, Apache-2.0) with strict crate boundaries—embed `afc-core`, `afc-charter`, `afc-adapters`, or the `afc` facade (`CodeSpaceRunner`, `TurnHandler<A, C, M, U>`) directly without forking:
+AFC is structured as a library-first Rust workspace (Edition 2024) with strict crate boundaries—embed `afc-core`, `afc-charter`, `afc-adapters`, or the `afc` facade (`CodeSpaceRunner`, `TurnHandler<A, C, M, U>`) directly without forking:
 
 ```text
 afc/
-├── Cargo.toml                         # Workspace root (Edition 2024, Apache-2.0)
+├── Cargo.toml                         # Workspace root (Edition 2024)
 ├── rust-toolchain.toml                # Pinned Rust toolchain (1.100.1)
 ├── context/rfcs/
 │   ├── 0001-v0.1.0-architecture.md    # Core IR, Charter SDK, and TurnHandler architecture
