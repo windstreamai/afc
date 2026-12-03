@@ -1,0 +1,17 @@
+[package]
+name = "afc-charter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Deployable Charter SDK for AFC: specs, SHA-256 provenance receipts, 3-channel prompt composition, ancestor AGENTS.md loader, and advisory command review seam."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

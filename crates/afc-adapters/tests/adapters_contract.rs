@@ -1,0 +1,1096 @@
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use afc_adapters::{
+    Authenticator, BoxFuture, CallerAuthority, CharterResolver, EndpointPolicy, FixtureAdapter,
+    FixtureTurn, GatewayAdapter, GatewayConfig, GatewayErrorBody, HandlerTransport, HttpRequest,
+    HttpResponse, HttpTransport, ModelCompleter, ModelCompletionInput, ModelCompletionOutput,
+    OPENAI_PROVIDER_ID, OpenAiConfig, OpenAiResponsesAdapter, OpenAiWireOptions, SessionIdPolicy,
+    TransportError, TurnHandler, TurnHandlerConfig, UsageRecorder, decode_responses_response,
+    encode_responses_request,
+};
+use afc_charter::{CharterAuthorityMode, CharterReceipt, CharterSpec};
+use afc_core::{
+    AfcError, AfcResult, AssistantPhase, CONTRACT_VERSION, CodeToolCall, FinishPayload,
+    ModelClient, PromptChannels, ReasoningEffort, Role, StopReason, TokenUsage, TurnItem,
+    TurnRequest, async_trait, code_space_protocol_prompt,
+};
+use serde_json::{Value, json};
+
+fn sample_charter() -> CharterSpec {
+    let mut traits = BTreeMap::new();
+    traits.insert(
+        "verification".to_string(),
+        "Verify concrete command output before calling finish.".to_string(),
+    );
+    CharterSpec {
+        id: "acme-engineering".to_string(),
+        revision: "2026-01".to_string(),
+        identity: "You are a disciplined software engineering assistant for Acme Corp.".to_string(),
+        principles: vec![
+            "Prefer small, verifiable changes.".to_string(),
+            "Never fabricate test results.".to_string(),
+        ],
+        traits,
+        coding_guidance: vec!["Keep interfaces explicit and well-typed.".to_string()],
+        allowed_models: vec!["model-alpha".to_string(), "model-beta".to_string()],
+        metadata: BTreeMap::new(),
+    }
+}
+
+fn sample_request(
+    model: &str,
+    charter: Option<String>,
+    effort: Option<ReasoningEffort>,
+) -> TurnRequest {
+    TurnRequest {
+        model: model.to_string(),
+        channels: PromptChannels::new(
+            charter,
+            code_space_protocol_prompt("/workspace/demo", None),
+            Some("AGENTS.md: Run cargo test before finishing.".to_string()),
+        ),
+        items: vec![TurnItem::Text {
+            role: Role::User,
+            content: "List files in the repository.".to_string(),
+        }],
+        max_output_tokens: Some(2048),
+        reasoning_effort: effort,
+        metadata: BTreeMap::new(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FixtureAdapter tests
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn fixture_adapter_records_requests_and_enforces_fail_closed_effort_and_budget() {
+    let adapter = FixtureAdapter::new([
+        FixtureTurn::exec("call_1", "ls -la"),
+        FixtureTurn::finish(
+            "call_2",
+            "Listed workspace files.",
+            "Ran `ls -la` and observed directory entries.",
+            vec![],
+        ),
+    ])
+    .with_supported_efforts(vec![ReasoningEffort::Low, ReasoningEffort::Medium]);
+
+    let req1 = sample_request(
+        "model-alpha",
+        Some("Charter".into()),
+        Some(ReasoningEffort::Medium),
+    );
+    let resp1 = adapter.query(&req1).await.expect("turn 1 succeeds");
+    assert_eq!(resp1.model, "model-alpha");
+    assert_eq!(resp1.stop_reason, StopReason::Completed);
+
+    // Unsupported effort must fail closed.
+    let req_high = sample_request(
+        "model-alpha",
+        Some("Charter".into()),
+        Some(ReasoningEffort::High),
+    );
+    let err = adapter
+        .query(&req_high)
+        .await
+        .expect_err("high effort must fail closed");
+    assert!(matches!(
+        err,
+        AfcError::UnsupportedReasoningEffort {
+            effort: ReasoningEffort::High,
+            ..
+        }
+    ));
+
+    let recorded = adapter.recorded_requests();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].reasoning_effort, Some(ReasoningEffort::Medium));
+    assert_eq!(recorded[0].channels.charter.as_deref(), Some("Charter"));
+    assert_eq!(recorded[1].reasoning_effort, Some(ReasoningEffort::High));
+
+    // Budget check
+    let small_adapter =
+        FixtureAdapter::new([FixtureTurn::exec("c1", "echo hi")]).with_max_request_bytes(64);
+    assert!(!small_adapter.context_fits(&req1));
+    let budget_err = small_adapter
+        .query(&req1)
+        .await
+        .expect_err("oversized fixture request must fail with BudgetExceeded");
+    assert!(matches!(budget_err, AfcError::BudgetExceeded { .. }));
+}
+
+#[tokio::test]
+async fn fixture_adapter_simulates_model_mismatch_and_incomplete_status() {
+    let adapter = FixtureAdapter::new([
+        FixtureTurn::ModelMismatch {
+            returned_model: "model-wrong".to_string(),
+            items: vec![TurnItem::ToolCall {
+                call_id: "c1".to_string(),
+                tool: CodeToolCall::Exec {
+                    command: "pwd".to_string(),
+                },
+            }],
+        },
+        FixtureTurn::Incomplete {
+            stop_reason: StopReason::MaxTokens,
+            items: vec![],
+        },
+    ])
+    .with_fail_closed_response_checks(true);
+
+    let req = sample_request("model-alpha", None, None);
+    let err1 = adapter.query(&req).await.expect_err("model mismatch");
+    assert!(matches!(
+        err1,
+        AfcError::ModelMismatch {
+            ref requested,
+            ref returned
+        } if requested == "model-alpha" && returned == "model-wrong"
+    ));
+
+    let err2 = adapter.query(&req).await.expect_err("incomplete status");
+    assert!(matches!(
+        err2,
+        AfcError::IncompleteResponse {
+            stop_reason: StopReason::MaxTokens,
+            ..
+        }
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// OpenAI Responses pure wire translator & offline adapter tests
+// ---------------------------------------------------------------------------
+
+struct MockHttpTransport {
+    requests: Mutex<Vec<HttpRequest>>,
+    response: Mutex<Option<Result<HttpResponse, TransportError>>>,
+}
+
+impl MockHttpTransport {
+    fn returning(response: HttpResponse) -> Self {
+        Self {
+            requests: Mutex::new(Vec::new()),
+            response: Mutex::new(Some(Ok(response))),
+        }
+    }
+
+    fn captured(&self) -> Vec<HttpRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl HttpTransport for MockHttpTransport {
+    fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+        self.requests.lock().unwrap().push(request);
+        let result = self.response.lock().unwrap().take().unwrap_or_else(|| {
+            Err(TransportError::Network {
+                retryable: false,
+                message: "no mocked response configured".to_string(),
+            })
+        });
+        Box::pin(async move { result })
+    }
+}
+
+#[test]
+fn openai_wire_encode_preserves_three_channels_strict_tools_effort_and_opaque_reasoning() {
+    let charter_text = sample_charter().render_canonical();
+    let mut req = sample_request(
+        "gpt-5-codex",
+        Some(charter_text.clone()),
+        Some(ReasoningEffort::High),
+    );
+    req.items.push(TurnItem::OpaqueReasoning {
+        provider: OPENAI_PROVIDER_ID.to_string(),
+        id: Some("rs_123".to_string()),
+        summary: vec!["Inspect repository layout".to_string()],
+        opaque_state: Some("enc_blob_abc".to_string()),
+    });
+    req.items.push(TurnItem::ToolCall {
+        call_id: "call_1".to_string(),
+        tool: CodeToolCall::Exec {
+            command: "ls".to_string(),
+        },
+    });
+    req.items.push(TurnItem::ToolResult {
+        call_id: "call_1".to_string(),
+        output: json!({ "output": "README.md\n", "exit_code": 0, "timed_out": false }),
+    });
+
+    let encoded =
+        encode_responses_request(&req, &OpenAiWireOptions::default()).expect("encode succeeds");
+
+    assert_eq!(encoded["model"], "gpt-5-codex");
+    assert_eq!(encoded["instructions"], charter_text);
+    assert_eq!(encoded["tool_choice"], "required");
+    assert_eq!(encoded["parallel_tool_calls"], false);
+    assert_eq!(encoded["store"], false);
+    assert_eq!(encoded["stream"], false);
+    assert_eq!(encoded["max_output_tokens"], 2048);
+    assert_eq!(encoded["reasoning"]["effort"], "high");
+    assert_eq!(encoded["include"], json!(["reasoning.encrypted_content"]));
+
+    let tools = encoded["tools"].as_array().expect("tools array");
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0]["name"], "exec");
+    assert_eq!(tools[0]["strict"], true);
+    assert_eq!(tools[1]["name"], "finish");
+    assert_eq!(tools[1]["strict"], true);
+
+    let input = encoded["input"].as_array().expect("input array");
+    // Protocol and project context stay separate developer messages — never demoted to user.
+    assert_eq!(input[0]["role"], "developer");
+    assert!(
+        input[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Bounded Code Functional Space")
+    );
+    assert_eq!(input[1]["role"], "developer");
+    assert!(input[1]["content"].as_str().unwrap().contains("AGENTS.md"));
+    assert_eq!(input[2]["role"], "user");
+
+    // OpaqueReasoning round-tripped back as OpenAI reasoning item with encrypted_content.
+    let reasoning = &input[3];
+    assert_eq!(reasoning["type"], "reasoning");
+    assert_eq!(reasoning["id"], "rs_123");
+    assert_eq!(reasoning["encrypted_content"], "enc_blob_abc");
+    assert_eq!(reasoning["summary"][0]["text"], "Inspect repository layout");
+}
+
+#[test]
+fn openai_wire_decode_roundtrips_opaque_reasoning_and_fails_closed() {
+    let raw = json!({
+        "id": "resp_001",
+        "model": "gpt-5-codex",
+        "status": "completed",
+        "output": [
+            {
+                "type": "reasoning",
+                "id": "rs_99",
+                "summary": [{ "type": "summary_text", "text": "Plan command" }],
+                "encrypted_content": "cipher_xyz"
+            },
+            {
+                "type": "message",
+                "role": "assistant",
+                "phase": "commentary",
+                "content": [{ "type": "output_text", "text": "Checking files." }]
+            },
+            {
+                "type": "function_call",
+                "call_id": "call_exec_1",
+                "name": "exec",
+                "arguments": "{\"command\":\"ls -la\"}"
+            }
+        ],
+        "usage": {
+            "input_tokens": 100,
+            "output_tokens": 40,
+            "output_tokens_details": { "reasoning_tokens": 15 },
+            "input_tokens_details": { "cached_tokens": 20 },
+            "total_tokens": 140
+        }
+    });
+
+    let decoded = decode_responses_response(&raw, "gpt-5-codex").expect("valid response");
+    assert_eq!(decoded.model, "gpt-5-codex");
+    assert_eq!(decoded.request_id.as_deref(), Some("resp_001"));
+    assert_eq!(decoded.provider.as_deref(), Some(OPENAI_PROVIDER_ID));
+    assert_eq!(decoded.usage.as_ref().unwrap().reasoning_tokens, Some(15));
+    assert_eq!(
+        decoded.usage.as_ref().unwrap().cached_input_tokens,
+        Some(20)
+    );
+
+    assert!(matches!(
+        &decoded.items[0],
+        TurnItem::OpaqueReasoning {
+            provider,
+            id: Some(id),
+            opaque_state: Some(enc),
+            ..
+        } if provider == OPENAI_PROVIDER_ID && id == "rs_99" && enc == "cipher_xyz"
+    ));
+    assert!(matches!(
+        &decoded.items[1],
+        TurnItem::AssistantText {
+            text,
+            phase: Some(AssistantPhase::Commentary)
+        } if text == "Checking files."
+    ));
+    assert!(matches!(
+        &decoded.items[2],
+        TurnItem::ToolCall {
+            call_id,
+            tool: CodeToolCall::Exec { command }
+        } if call_id == "call_exec_1" && command == "ls -la"
+    ));
+
+    // Fail-closed: mismatched model
+    let err = decode_responses_response(&raw, "other-model").expect_err("model mismatch");
+    assert!(matches!(err, AfcError::ModelMismatch { .. }));
+
+    // Fail-closed: incomplete status
+    let mut incomplete = raw.clone();
+    incomplete["status"] = json!("incomplete");
+    incomplete["incomplete_details"] = json!({ "reason": "max_output_tokens" });
+    let err = decode_responses_response(&incomplete, "gpt-5-codex").expect_err("incomplete");
+    assert!(matches!(
+        err,
+        AfcError::IncompleteResponse {
+            stop_reason: StopReason::MaxTokens,
+            ..
+        }
+    ));
+
+    // Fail-closed: unknown tool outside bounded code space
+    let bad_tool = json!({
+        "id": "resp_002",
+        "model": "gpt-5-codex",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "call_1",
+            "name": "write_file",
+            "arguments": "{}"
+        }]
+    });
+    assert!(matches!(
+        decode_responses_response(&bad_tool, "gpt-5-codex"),
+        Err(AfcError::InvalidProtocol(_))
+    ));
+
+    // Fail-closed: extra unknown argument key on exec
+    let bad_args = json!({
+        "id": "resp_003",
+        "model": "gpt-5-codex",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "call_1",
+            "name": "exec",
+            "arguments": "{\"command\":\"ls\",\"extra\":true}"
+        }]
+    });
+    assert!(matches!(
+        decode_responses_response(&bad_args, "gpt-5-codex"),
+        Err(AfcError::InvalidProtocol(_))
+    ));
+}
+
+#[tokio::test]
+async fn openai_adapter_offline_http_roundtrip_and_effort_fail_closed() {
+    let raw_resp = json!({
+        "id": "resp_live_sim",
+        "model": "gpt-5-codex",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "call_done",
+            "name": "finish",
+            "arguments": "{\"summary\":\"Done\",\"verification\":\"Verified\",\"changed_files\":[]}"
+        }]
+    });
+    let transport = Arc::new(MockHttpTransport::returning(HttpResponse::json(
+        200, &raw_resp,
+    )));
+    let config = OpenAiConfig::new("test-key-not-real")
+        .with_endpoint("http://127.0.0.1:9999/v1/responses")
+        .with_timeout(Duration::from_secs(10));
+
+    let adapter =
+        OpenAiResponsesAdapter::with_transport(config, transport.clone()).expect("valid config");
+    let req = sample_request("gpt-5-codex", None, Some(ReasoningEffort::Low));
+    let resp = adapter.query(&req).await.expect("offline roundtrip ok");
+    assert_eq!(resp.model, "gpt-5-codex");
+
+    let captured = transport.captured();
+    assert_eq!(captured.len(), 1);
+    assert_eq!(
+        captured[0].header("authorization"),
+        Some("Bearer test-key-not-real")
+    );
+    let sent_json: Value = serde_json::from_slice(&captured[0].body).unwrap();
+    assert_eq!(sent_json["reasoning"]["effort"], "low");
+
+    // Fail-closed unsupported reasoning effort
+    let restricted = OpenAiResponsesAdapter::with_transport(
+        OpenAiConfig::new("test-key").with_supported_efforts(vec![]),
+        Arc::new(MockHttpTransport::returning(HttpResponse::json(
+            200, &raw_resp,
+        ))),
+    )
+    .unwrap();
+    let err = restricted
+        .query(&req)
+        .await
+        .expect_err("unsupported effort must fail closed");
+    assert!(matches!(err, AfcError::UnsupportedReasoningEffort { .. }));
+}
+
+// ---------------------------------------------------------------------------
+// GatewayAdapter <-> TurnHandler full offline contract tests
+// ---------------------------------------------------------------------------
+
+struct StaticAuth {
+    expected_token: String,
+    authority: CallerAuthority,
+}
+
+#[async_trait]
+impl Authenticator for StaticAuth {
+    async fn authenticate(&self, request: &HttpRequest) -> AfcResult<Option<CallerAuthority>> {
+        let expected = format!("Bearer {}", self.expected_token);
+        if request.header("authorization") == Some(expected.as_str()) {
+            Ok(Some(self.authority.clone()))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+struct StaticCharterResolver {
+    allowed_session: String,
+    charter: CharterSpec,
+}
+
+#[async_trait]
+impl CharterResolver for StaticCharterResolver {
+    async fn resolve_charter(
+        &self,
+        _authority: &CallerAuthority,
+        session_id: &str,
+    ) -> AfcResult<Option<CharterSpec>> {
+        if session_id == self.allowed_session {
+            Ok(Some(self.charter.clone()))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+type CompletionFn =
+    Box<dyn Fn(&ModelCompletionInput) -> AfcResult<ModelCompletionOutput> + Send + Sync>;
+
+struct RecordingCompleter {
+    supported_efforts: Vec<ReasoningEffort>,
+    inputs: Mutex<Vec<ModelCompletionInput>>,
+    outcome: Mutex<CompletionFn>,
+}
+
+impl RecordingCompleter {
+    fn new<F>(supported_efforts: Vec<ReasoningEffort>, f: F) -> Self
+    where
+        F: Fn(&ModelCompletionInput) -> AfcResult<ModelCompletionOutput> + Send + Sync + 'static,
+    {
+        Self {
+            supported_efforts,
+            inputs: Mutex::new(Vec::new()),
+            outcome: Mutex::new(Box::new(f)),
+        }
+    }
+
+    fn captured_inputs(&self) -> Vec<ModelCompletionInput> {
+        self.inputs.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl ModelCompleter for RecordingCompleter {
+    fn supports_reasoning_effort(&self, effort: ReasoningEffort) -> bool {
+        self.supported_efforts.contains(&effort)
+    }
+
+    async fn complete(&self, input: ModelCompletionInput) -> AfcResult<ModelCompletionOutput> {
+        self.inputs.lock().unwrap().push(input.clone());
+        let f = self.outcome.lock().unwrap();
+        f(&input)
+    }
+}
+
+#[derive(Default)]
+struct RecordingUsage {
+    records: Mutex<Vec<(CallerAuthority, String, TokenUsage, StopReason)>>,
+}
+
+impl RecordingUsage {
+    fn entries(&self) -> Vec<(CallerAuthority, String, TokenUsage, StopReason)> {
+        self.records.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl UsageRecorder for RecordingUsage {
+    async fn record_usage(
+        &self,
+        authority: &CallerAuthority,
+        session_id: &str,
+        completion: &ModelCompletionOutput,
+    ) -> AfcResult<()> {
+        self.records.lock().unwrap().push((
+            authority.clone(),
+            session_id.to_string(),
+            completion.usage.clone(),
+            completion.stop_reason.clone(),
+        ));
+        Ok(())
+    }
+}
+
+struct CountingTransport {
+    calls: AtomicUsize,
+    inner: Arc<dyn HttpTransport>,
+}
+
+impl CountingTransport {
+    fn new(inner: Arc<dyn HttpTransport>) -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            inner,
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl HttpTransport for CountingTransport {
+    fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.send(request)
+    }
+}
+
+fn build_gateway_pair(
+    completer: Arc<RecordingCompleter>,
+    usage: Arc<RecordingUsage>,
+    token: &str,
+    session_id: &str,
+    handler_config: TurnHandlerConfig,
+    client_max_bytes: usize,
+) -> (GatewayAdapter, Arc<CountingTransport>) {
+    let auth = StaticAuth {
+        expected_token: "valid-token".to_string(),
+        authority: CallerAuthority {
+            tenant_id: "acme-org".to_string(),
+            actor_id: "dev-alice".to_string(),
+            attributes: BTreeMap::new(),
+        },
+    };
+    let resolver = StaticCharterResolver {
+        allowed_session: "acme/run-42".to_string(),
+        charter: sample_charter(),
+    };
+
+    struct ArcCompleter(Arc<RecordingCompleter>);
+    #[async_trait]
+    impl ModelCompleter for ArcCompleter {
+        fn supports_reasoning_effort(&self, effort: ReasoningEffort) -> bool {
+            self.0.supports_reasoning_effort(effort)
+        }
+        async fn complete(&self, input: ModelCompletionInput) -> AfcResult<ModelCompletionOutput> {
+            self.0.complete(input).await
+        }
+    }
+
+    let handler = Arc::new(TurnHandler::with_config(
+        auth,
+        resolver,
+        ArcCompleter(completer),
+        usage,
+        handler_config,
+    ));
+    let bridge = Arc::new(HandlerTransport::new(handler));
+    let counting = Arc::new(CountingTransport::new(bridge));
+
+    let policy =
+        EndpointPolicy::https_hosts(["gateway.acme.example"]).with_exact_path("/v1/code/turn");
+    let config = GatewayConfig::new(
+        "https://gateway.acme.example/v1/code/turn",
+        policy,
+        token,
+        session_id,
+    )
+    .with_max_request_bytes(client_max_bytes)
+    .with_authority_mode(CharterAuthorityMode::ServerResolved);
+
+    let client =
+        GatewayAdapter::with_transport(config, counting.clone()).expect("valid gateway client");
+    (client, counting)
+}
+
+#[tokio::test]
+async fn gateway_handler_roundtrip_proves_three_channel_zero_duplication_and_receipt() {
+    let charter = sample_charter();
+    let expected_canonical = charter.render_canonical();
+    let usage = Arc::new(RecordingUsage::default());
+    let completer = Arc::new(RecordingCompleter::new(
+        vec![
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+        ],
+        |input| {
+            Ok(ModelCompletionOutput {
+                model: input.model.clone(),
+                provider: "mock-upstream".to_string(),
+                stop_reason: StopReason::Completed,
+                items: vec![
+                    TurnItem::OpaqueReasoning {
+                        provider: "mock-upstream".to_string(),
+                        id: Some("r_1".to_string()),
+                        summary: vec!["Check repo".to_string()],
+                        opaque_state: Some("opaque_sig_01".to_string()),
+                    },
+                    TurnItem::ToolCall {
+                        call_id: "call_1".to_string(),
+                        tool: CodeToolCall::Exec {
+                            command: "ls".to_string(),
+                        },
+                    },
+                ],
+                usage: TokenUsage {
+                    input_tokens: 210,
+                    output_tokens: 55,
+                    reasoning_tokens: Some(12),
+                    cached_input_tokens: None,
+                    total_tokens: Some(265),
+                },
+                request_id: "req-roundtrip-1".to_string(),
+            })
+        },
+    ));
+
+    let (client, counting) = build_gateway_pair(
+        completer.clone(),
+        usage.clone(),
+        "valid-token",
+        "acme/run-42",
+        TurnHandlerConfig::default(),
+        512 * 1024,
+    );
+
+    // Server-resolved mode: client omits charter channel so server injects authoritative charter once.
+    let req = sample_request("model-alpha", None, Some(ReasoningEffort::High));
+    assert!(client.context_fits(&req));
+
+    let resp = client
+        .query(&req)
+        .await
+        .expect("gateway roundtrip succeeds");
+    assert_eq!(counting.count(), 1);
+    assert_eq!(resp.model, "model-alpha");
+    assert_eq!(resp.provider.as_deref(), Some("mock-upstream"));
+    assert_eq!(resp.request_id.as_deref(), Some("req-roundtrip-1"));
+
+    // Verify SHA-256 charter receipt against canonical charter spec.
+    let receipt_ref = resp.charter_receipt.expect("charter receipt present");
+    let full_receipt = CharterReceipt {
+        id: receipt_ref.id,
+        revision: receipt_ref.revision,
+        sha256: receipt_ref.sha256.expect("sha256 present"),
+    };
+    assert!(charter.verify_receipt(&full_receipt));
+
+    // Verify 3-channel zero duplication and zero system->user demotion in upstream input!
+    let inputs = completer.captured_inputs();
+    assert_eq!(inputs.len(), 1);
+    let captured = &inputs[0];
+    assert_eq!(captured.reasoning_effort, Some(ReasoningEffort::High));
+    assert_eq!(
+        captured.channels.charter.as_deref(),
+        Some(expected_canonical.as_str())
+    );
+    assert!(!captured.channels.protocol.contains(&expected_canonical));
+    assert!(
+        !captured
+            .channels
+            .project_context
+            .as_deref()
+            .unwrap_or_default()
+            .contains(&expected_canonical)
+    );
+    // Original user item is intact; no injected system->user demoted messages!
+    assert_eq!(captured.items.len(), 1);
+    assert!(matches!(
+        &captured.items[0],
+        TurnItem::Text {
+            role: Role::User,
+            content
+        } if content == "List files in the repository."
+    ));
+
+    // Usage recorded exactly once.
+    assert_eq!(usage.entries().len(), 1);
+    assert_eq!(usage.entries()[0].2.input_tokens, 210);
+}
+
+#[tokio::test]
+async fn gateway_and_handler_reject_duplicate_charter_injection() {
+    let charter = sample_charter();
+    let canonical = charter.render_canonical();
+    let usage = Arc::new(RecordingUsage::default());
+    let completer = Arc::new(RecordingCompleter::new(vec![], |_| {
+        panic!("completer must not be called when charter is duplicated")
+    }));
+
+    let (client, counting) = build_gateway_pair(
+        completer.clone(),
+        usage.clone(),
+        "valid-token",
+        "acme/run-42",
+        TurnHandlerConfig::default(),
+        512 * 1024,
+    );
+
+    // 1. Client-side rejects providing `channels.charter` in ServerResolved mode.
+    let dup_channel = sample_request("model-alpha", Some(canonical.clone()), None);
+    let err = client
+        .query(&dup_channel)
+        .await
+        .expect_err("client must reject charter in ServerResolved mode");
+    assert!(matches!(err, AfcError::InvalidProtocol(_)));
+    assert_eq!(counting.count(), 0);
+
+    // 2. Server-side rejects charter text smuggled inside `channels.protocol`.
+    let mut smuggled = sample_request("model-alpha", None, None);
+    smuggled.channels.protocol.push_str("\n\n");
+    smuggled.channels.protocol.push_str(&canonical);
+    let err = client
+        .query(&smuggled)
+        .await
+        .expect_err("handler must reject charter embedded in protocol");
+    assert!(matches!(err, AfcError::InvalidProtocol(_)));
+    assert_eq!(completer.captured_inputs().len(), 0);
+}
+
+#[tokio::test]
+async fn gateway_handler_effort_fail_closed_both_client_and_server() {
+    let usage = Arc::new(RecordingUsage::default());
+    let completer = Arc::new(RecordingCompleter::new(vec![ReasoningEffort::Low], |_| {
+        panic!("completer must not run when reasoning effort is unsupported")
+    }));
+
+    let (client, counting) = build_gateway_pair(
+        completer.clone(),
+        usage.clone(),
+        "valid-token",
+        "acme/run-42",
+        TurnHandlerConfig::default(),
+        512 * 1024,
+    );
+
+    // Server does not support High -> returns HTTP 400 unsupported_reasoning_effort -> AfcError::UnsupportedReasoningEffort
+    let req_high = sample_request("model-alpha", None, Some(ReasoningEffort::High));
+    let err = client
+        .query(&req_high)
+        .await
+        .expect_err("server must fail closed on unsupported effort");
+    assert!(matches!(
+        err,
+        AfcError::UnsupportedReasoningEffort {
+            effort: ReasoningEffort::High,
+            ..
+        }
+    ));
+    assert_eq!(counting.count(), 1);
+    assert_eq!(completer.captured_inputs().len(), 0);
+
+    // Client configured without reasoning effort support fails before transport.
+    let policy = EndpointPolicy::https_hosts(["gateway.acme.example"]);
+    let cfg = GatewayConfig::new(
+        "https://gateway.acme.example/turn",
+        policy,
+        "valid-token",
+        "acme/run-42",
+    )
+    .without_reasoning_effort_support();
+    let client_no_effort = GatewayAdapter::with_transport(cfg, counting.clone()).unwrap();
+    let before = counting.count();
+    let err = client_no_effort
+        .query(&req_high)
+        .await
+        .expect_err("client must fail closed on unsupported effort");
+    assert!(matches!(err, AfcError::UnsupportedReasoningEffort { .. }));
+    assert_eq!(counting.count(), before);
+}
+
+#[tokio::test]
+async fn gateway_handler_enforces_auth_401_and_model_denial_403() {
+    let usage = Arc::new(RecordingUsage::default());
+    let completer = Arc::new(RecordingCompleter::new(
+        vec![
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+        ],
+        |_| panic!("completer must not be invoked on auth/charter denial"),
+    ));
+
+    // Auth 401
+    let (bad_auth_client, _) = build_gateway_pair(
+        completer.clone(),
+        usage.clone(),
+        "wrong-token",
+        "acme/run-42",
+        TurnHandlerConfig::default(),
+        512 * 1024,
+    );
+    let req = sample_request("model-alpha", None, None);
+    let err = bad_auth_client
+        .query(&req)
+        .await
+        .expect_err("invalid token must return 401");
+    assert!(matches!(err, AfcError::Unauthorized(_)));
+    assert_eq!(completer.captured_inputs().len(), 0);
+
+    // Model denial 403
+    let (good_client, _) = build_gateway_pair(
+        completer.clone(),
+        usage.clone(),
+        "valid-token",
+        "acme/run-42",
+        TurnHandlerConfig::default(),
+        512 * 1024,
+    );
+    let denied_model_req = sample_request("forbidden-model-z", None, None);
+    let err = good_client
+        .query(&denied_model_req)
+        .await
+        .expect_err("disallowed model must return 403");
+    assert!(matches!(err, AfcError::CharterDenied(_)));
+    assert_eq!(completer.captured_inputs().len(), 0);
+}
+
+#[tokio::test]
+async fn handler_records_usage_before_terminal_validation_on_truncated_and_invalid_outputs() {
+    // Case 1: Truncated response (StopReason::MaxTokens) -> HTTP 502 incomplete_response,
+    // yet UsageRecorder MUST have recorded the tokens!
+    let usage_truncated = Arc::new(RecordingUsage::default());
+    let completer_truncated = Arc::new(RecordingCompleter::new(vec![], |input| {
+        Ok(ModelCompletionOutput {
+            model: input.model.clone(),
+            provider: "mock".to_string(),
+            stop_reason: StopReason::MaxTokens,
+            items: vec![TurnItem::AssistantText {
+                text: "partial output cut off".to_string(),
+                phase: None,
+            }],
+            usage: TokenUsage {
+                input_tokens: 500,
+                output_tokens: 2048,
+                reasoning_tokens: None,
+                cached_input_tokens: None,
+                total_tokens: Some(2548),
+            },
+            request_id: "req-trunc-1".to_string(),
+        })
+    }));
+
+    let (client, _) = build_gateway_pair(
+        completer_truncated,
+        usage_truncated.clone(),
+        "valid-token",
+        "acme/run-42",
+        TurnHandlerConfig::default(),
+        512 * 1024,
+    );
+
+    let req = sample_request("model-alpha", None, None);
+    let err = client
+        .query(&req)
+        .await
+        .expect_err("truncated completion must be rejected");
+    assert!(matches!(err, AfcError::IncompleteResponse { .. }));
+
+    let entries = usage_truncated.entries();
+    assert_eq!(
+        entries.len(),
+        1,
+        "usage must be recorded BEFORE terminal stop_reason validation"
+    );
+    assert_eq!(entries[0].2.input_tokens, 500);
+    assert_eq!(entries[0].2.output_tokens, 2048);
+    assert_eq!(entries[0].3, StopReason::MaxTokens);
+
+    // Case 2: Model mismatch from upstream -> HTTP 502 model_mismatch, usage STILL recorded!
+    let usage_mismatch = Arc::new(RecordingUsage::default());
+    let completer_mismatch = Arc::new(RecordingCompleter::new(vec![], |_| {
+        Ok(ModelCompletionOutput {
+            model: "unexpected-model".to_string(),
+            provider: "mock".to_string(),
+            stop_reason: StopReason::Completed,
+            items: vec![TurnItem::ToolCall {
+                call_id: "c1".to_string(),
+                tool: CodeToolCall::Finish(FinishPayload {
+                    summary: "done".to_string(),
+                    verification: "ok".to_string(),
+                    changed_files: vec![],
+                }),
+            }],
+            usage: TokenUsage {
+                input_tokens: 111,
+                output_tokens: 22,
+                reasoning_tokens: None,
+                cached_input_tokens: None,
+                total_tokens: Some(133),
+            },
+            request_id: "req-mismatch-1".to_string(),
+        })
+    }));
+
+    let (client2, _) = build_gateway_pair(
+        completer_mismatch,
+        usage_mismatch.clone(),
+        "valid-token",
+        "acme/run-42",
+        TurnHandlerConfig::default(),
+        512 * 1024,
+    );
+    let err2 = client2
+        .query(&req)
+        .await
+        .expect_err("model mismatch must fail closed");
+    assert!(matches!(err2, AfcError::ModelMismatch { .. }));
+    assert_eq!(usage_mismatch.entries().len(), 1);
+    assert_eq!(usage_mismatch.entries()[0].2.input_tokens, 111);
+}
+
+#[tokio::test]
+async fn gateway_preflight_budget_overflow_and_server_413_rejection() {
+    let usage = Arc::new(RecordingUsage::default());
+    let completer = Arc::new(RecordingCompleter::new(vec![], |_| {
+        panic!("completer must not run when budget is exceeded")
+    }));
+
+    // Client-side pre-flight rejects request exceeding 256 bytes BEFORE sending over transport.
+    let (tight_client, counting) = build_gateway_pair(
+        completer.clone(),
+        usage.clone(),
+        "valid-token",
+        "acme/run-42",
+        TurnHandlerConfig::default(),
+        256,
+    );
+    let req = sample_request("model-alpha", None, None);
+    assert!(!tight_client.context_fits(&req));
+    let err = tight_client
+        .query(&req)
+        .await
+        .expect_err("client must reject budget overflow pre-flight");
+    assert!(matches!(err, AfcError::BudgetExceeded { .. }));
+    assert_eq!(
+        counting.count(),
+        0,
+        "no HTTP request should be sent on overflow"
+    );
+
+    // Server-side independently enforces its own max_request_bytes -> HTTP 413 budget_exceeded.
+    let (client_large, counting_server) = build_gateway_pair(
+        completer,
+        usage,
+        "valid-token",
+        "acme/run-42",
+        TurnHandlerConfig::default().with_max_request_bytes(256),
+        512 * 1024,
+    );
+    let err = client_large
+        .query(&req)
+        .await
+        .expect_err("server must reject oversized body with 413");
+    assert!(matches!(err, AfcError::BudgetExceeded { .. }));
+    assert_eq!(counting_server.count(), 1);
+}
+
+#[tokio::test]
+async fn handler_emits_structured_error_codes_not_blanket_503() {
+    let auth = StaticAuth {
+        expected_token: "valid-token".to_string(),
+        authority: CallerAuthority {
+            tenant_id: "t".to_string(),
+            actor_id: "u".to_string(),
+            attributes: BTreeMap::new(),
+        },
+    };
+    let resolver = StaticCharterResolver {
+        allowed_session: "custom-id-1".to_string(),
+        charter: sample_charter(),
+    };
+    let completer = RecordingCompleter::new(vec![], |_| {
+        Err(AfcError::Transport {
+            retryable: true,
+            message: "upstream rate limit".to_string(),
+        })
+    });
+    let handler = TurnHandler::with_config(
+        auth,
+        resolver,
+        completer,
+        Arc::new(RecordingUsage::default()),
+        TurnHandlerConfig::default().with_session_id_policy(SessionIdPolicy::non_empty_ascii(64)),
+    );
+
+    // 405 method_not_allowed
+    let mut get_req = HttpRequest::post_json(
+        "https://gateway.acme.example/turn",
+        vec![],
+        Duration::from_secs(5),
+    );
+    get_req.method = "GET".to_string();
+    let r405 = handler.handle(&get_req).await;
+    assert_eq!(r405.status, 405);
+    let b405: GatewayErrorBody = serde_json::from_slice(&r405.body).unwrap();
+    assert_eq!(b405.contract_version, CONTRACT_VERSION);
+    assert_eq!(b405.error_code, "method_not_allowed");
+
+    // 404 session_unavailable
+    let body_404 = serde_json::to_vec(&json!({
+        "contract_version": CONTRACT_VERSION,
+        "session_id": "missing-session",
+        "model": "model-alpha",
+        "channels": { "protocol": "code protocol" },
+        "items": [{ "type": "text", "role": "user", "content": "hi" }],
+        "max_output_tokens": 512
+    }))
+    .unwrap();
+    let req_404 = HttpRequest::post_json(
+        "https://gateway.acme.example/turn",
+        body_404,
+        Duration::from_secs(5),
+    )
+    .with_bearer_token("valid-token");
+    let r404 = handler.handle(&req_404).await;
+    assert_eq!(r404.status, 404);
+    let b404: GatewayErrorBody = serde_json::from_slice(&r404.body).unwrap();
+    assert_eq!(b404.error_code, "session_unavailable");
+    assert!(!b404.retryable);
+
+    // 503 transport_retryable with retryable=true
+    let body_503 = serde_json::to_vec(&json!({
+        "contract_version": CONTRACT_VERSION,
+        "session_id": "custom-id-1",
+        "model": "model-alpha",
+        "channels": { "protocol": "code protocol" },
+        "items": [{ "type": "text", "role": "user", "content": "hi" }],
+        "max_output_tokens": 512
+    }))
+    .unwrap();
+    let req_503 = HttpRequest::post_json(
+        "https://gateway.acme.example/turn",
+        body_503,
+        Duration::from_secs(5),
+    )
+    .with_bearer_token("valid-token");
+    let r503 = handler.handle(&req_503).await;
+    assert_eq!(r503.status, 503);
+    let b503: GatewayErrorBody = serde_json::from_slice(&r503.body).unwrap();
+    assert_eq!(b503.error_code, "transport_retryable");
+    assert!(b503.retryable);
+}

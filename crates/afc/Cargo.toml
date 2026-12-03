@@ -1,0 +1,26 @@
+[package]
+name = "afc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Public facade crate and minimal offline reference CLI for Always Factory Coding (AFC)."
+
+[lib]
+name = "afc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "afc"
+path = "src/main.rs"
+
+[dependencies]
+afc-core.workspace = true
+afc-charter.workspace = true
+afc-adapters.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+uuid.workspace = true
