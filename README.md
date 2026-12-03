@@ -4,7 +4,7 @@
 
 AFC's Apache-2.0, library-first Rust workspace provides a bounded `code` functional space (`exec` + structured `finish`), a deployable Charter SDK with SHA-256 provenance receipts and 3-channel prompt separation, and provider-neutral Model & Gateway Turn IR adapters.
 
-See [RFC 0001: v0.1.0 Architecture](context/rfcs/0001-v0.1.0-architecture.md) for the full design specification.
+See [RFC 0001: v0.1.0 Architecture](context/rfcs/0001-v0.1.0-architecture.md) and [RFC 0002: Execution Boundaries & Sandbox-Agnostic Delegation](context/rfcs/0002-execution-boundaries.md) for the design specifications.
 
 ## Key Capabilities
 
