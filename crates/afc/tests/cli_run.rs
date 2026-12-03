@@ -521,7 +521,28 @@ fn cli_inspect_quiet_handles_completed_and_failed_snapshots() {
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_three_lines(&stdout, ["status: ", "error:  ", "steps:  "]);
-    assert!(stdout.contains("boom second line  third") || stdout.contains("boom second line"));
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[1], "error:  boom second line third");
+
+    // Multiline finish fields collapse to single lines and empty changed_files prints "none".
+    let mut multiline: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&snap).unwrap()).unwrap();
+    multiline["finish"]["summary"] = serde_json::json!("line one\r\nline two\nline three");
+    multiline["finish"]["verification"] = serde_json::json!("check a\r\ncheck b");
+    multiline["finish"]["changed_files"] = serde_json::json!([]);
+    let multi_path = tmp.path().join("multiline-copy.json");
+    std::fs::write(&multi_path, serde_json::to_string(&multiline).unwrap()).unwrap();
+    let out = afc_bin()
+        .args(["inspect", multi_path.to_str().unwrap(), "-q"])
+        .output()
+        .expect("inspect multiline");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_three_lines(&stdout, ["summary:  ", "verified: ", "files:    "]);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[0], "summary:  line one line two line three");
+    assert_eq!(lines[1], "verified: check a check b");
+    assert_eq!(lines[2], "files:    none");
 
     value["error"] = serde_json::Value::Null;
     std::fs::write(&failed, serde_json::to_string(&value).unwrap()).unwrap();
@@ -646,14 +667,19 @@ fn cli_run_env_fallbacks_and_precedence() {
 
 #[test]
 fn cli_run_env_invalid_or_missing_fails_closed() {
+    let sensitive_provider = "sk-synthetic-secret-token-should-never-echo";
     let out = run_env_cmd()
-        .env("AFC_PROVIDER", "bogus")
+        .env("AFC_PROVIDER", sensitive_provider)
         .args(["run", "--model", "m", "t"])
         .output()
         .unwrap();
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("AFC_PROVIDER") && stderr.contains("openai, gemini, anthropic"));
+    assert!(
+        !stderr.contains(sensitive_provider),
+        "invalid AFC_PROVIDER value must not be echoed: {stderr}"
+    );
 
     let out = run_env_cmd()
         .env("AFC_PROVIDER", "  ")
@@ -673,4 +699,23 @@ fn cli_run_env_invalid_or_missing_fails_closed() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("AFC_MODEL"));
+
+    for blank_model in ["", "   "] {
+        let out = run_env_cmd()
+            .env("AFC_MODEL", blank_model)
+            .args(["run", "--provider", "openai", "t"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("AFC_MODEL"));
+    }
+
+    // Explicit blank --model overrides a valid AFC_MODEL and fails closed.
+    let out = run_env_cmd()
+        .env("AFC_MODEL", "valid-env-model")
+        .args(["run", "--provider", "openai", "--model", "   ", "t"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--model must be a non-empty"));
 }

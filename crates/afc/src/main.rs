@@ -556,17 +556,16 @@ async fn run_inspect(run_file: PathBuf, json_output: bool, quiet: bool) -> Resul
     Ok(())
 }
 
-fn print_quiet_summary(state: &RunState, redactor: Option<&SecretRedactor>) {
-    // Redact first, then collapse all line breaks so each field stays on one line.
+fn format_quiet_summary(state: &RunState, redactor: Option<&SecretRedactor>) -> String {
+    // Redact first, then collapse CRLF/LF/CR line breaks to single spaces so each field stays on one line.
     let line = |text: &str| -> String {
         let scrubbed = match redactor {
             Some(r) => r.redact(text),
             None => text.to_string(),
         };
         scrubbed
-            .split(['\n', '\r'])
-            .collect::<Vec<_>>()
-            .join(" ")
+            .replace("\r\n", " ")
+            .replace(['\n', '\r'], " ")
             .trim()
             .to_string()
     };
@@ -581,9 +580,12 @@ fn print_quiet_summary(state: &RunState, redactor: Option<&SecretRedactor>) {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        println!("summary:  {}", line(&finish.summary));
-        println!("verified: {}", line(&finish.verification));
-        println!("files:    {files}");
+        format!(
+            "summary:  {}\nverified: {}\nfiles:    {}",
+            line(&finish.summary),
+            line(&finish.verification),
+            files
+        )
     } else {
         let error = state
             .error
@@ -591,10 +593,15 @@ fn print_quiet_summary(state: &RunState, redactor: Option<&SecretRedactor>) {
             .map(line)
             .filter(|e| !e.is_empty())
             .unwrap_or_else(|| "run ended without finish".to_string());
-        println!("status: {:?}", state.status);
-        println!("error:  {error}");
-        println!("steps:  {}", state.steps);
+        format!(
+            "status: {:?}\nerror:  {error}\nsteps:  {}",
+            state.status, state.steps
+        )
     }
+}
+
+fn print_quiet_summary(state: &RunState, redactor: Option<&SecretRedactor>) {
+    println!("{}", format_quiet_summary(state, redactor));
 }
 
 const VALID_PROVIDERS: &str = "openai, gemini, anthropic";
@@ -617,9 +624,9 @@ fn resolve_provider_model(
                 "openai" => ProviderArg::Openai,
                 "gemini" => ProviderArg::Gemini,
                 "anthropic" => ProviderArg::Anthropic,
-                other => {
+                _ => {
                     return Err(format!(
-                        "invalid AFC_PROVIDER '{other}': valid providers are {VALID_PROVIDERS}"
+                        "invalid AFC_PROVIDER value: valid providers are {VALID_PROVIDERS}"
                     ));
                 }
             }
@@ -830,5 +837,45 @@ async fn main() -> ExitCode {
             eprintln!("error: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use afc::{FinishPayload, PromptChannels, RunStatus};
+
+    #[test]
+    fn format_quiet_summary_redacts_secrets_and_collapses_crlf() {
+        let secret = "synth_quiet_secret_value_778899";
+        let redactor = SecretRedactor::with_secrets([secret]);
+        let state = RunState {
+            version: 1,
+            id: "run-1".to_string(),
+            cwd: ".".to_string(),
+            model: "test-model".to_string(),
+            reasoning_effort: None,
+            charter_receipt: None,
+            status: RunStatus::Completed,
+            steps: 1,
+            channels: PromptChannels::without_charter("protocol", None),
+            items: Vec::new(),
+            receipts: Vec::new(),
+            reviews: Vec::new(),
+            finish: Some(FinishPayload {
+                summary: format!("updated token={secret}\r\nsecond line"),
+                verification: format!("checked {secret}\nok"),
+                changed_files: vec![format!("src/{secret}.rs")],
+            }),
+            error: None,
+        };
+
+        let formatted = format_quiet_summary(&state, Some(&redactor));
+        let lines: Vec<&str> = formatted.lines().collect();
+        assert_eq!(lines.len(), 3, "{formatted}");
+        assert!(!formatted.contains(secret), "secret leaked: {formatted}");
+        assert_eq!(lines[0], "summary:  updated token=[REDACTED] second line");
+        assert_eq!(lines[1], "verified: checked [REDACTED] ok");
+        assert_eq!(lines[2], "files:    src/[REDACTED].rs");
     }
 }
