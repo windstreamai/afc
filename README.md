@@ -1,168 +1,267 @@
 # AFC (`afc`) — Always Factory Coding
 
-**AFC** is a headless coding harness inspired by Wind Stream's `wind-code` harness, designed primarily to run in a sandboxed, autonomous environment in contrast to the many interactive coding harnesses like Agy, Codex, and Claude Code.
+**AFC** is a headless coding harness inspired by Wind Stream's `wind-code` harness, designed primarily to run in sandboxed, autonomous environments—in contrast to interactive coding harnesses like Agy, Codex, and Claude Code.
 
-AFC's Apache-2.0, library-first Rust workspace provides a bounded `code` functional space (`exec` + structured `finish`), a deployable Charter SDK with SHA-256 provenance receipts and 3-channel prompt separation, and provider-neutral Model & Gateway Turn IR adapters.
+The model gets a bounded `code` space with only two tools: **`exec`** (shell commands) and **`finish`** (`summary`, `verification`, `changed_files`). Plain text replies are rejected. Drop a single zero-dependency binary into any container or worktree, hand it a task, and get back a verified, secret-redacted report—no runtime to install, no chatty transcript to parse.
 
-See [RFC 0001: v0.1.0 Architecture](context/rfcs/0001-v0.1.0-architecture.md) and [RFC 0002: Execution Boundaries & Sandbox-Agnostic Delegation](context/rfcs/0002-execution-boundaries.md) for the design specifications.
+---
 
-## Key Capabilities
+## Give This to Your Agent
 
-- **Bounded `code` functional space (`afc-core`)**: Exposes only `exec` and structured `finish { summary, verification, changed_files? }` inside the coding space, sitting alongside MCP and domain tools rather than wrapping every tool surface in unbounded shell execution.
-- **Honest non-sandbox `exec` boundary**: Runs workspace-scoped commands with environment allowlisting, active-secret redaction, hard timeouts, and explicit approval/advisory-review hooks. `ShellExecutor` is **not** an OS sandbox in v0.1.0; plug in a container or sandboxed `CommandExecutor` when host isolation is required.
-- **Deployable Charter SDK (`afc-charter`)**: Decouples organizational charters from OSS core via `CharterSpec`, `CharterProvider`, deterministic SHA-256 provenance receipts over canonical resolved charter text, bounded ancestor `AGENTS.md` loading (64 KiB cap, no sibling scan), 3-channel prompt composition (preventing charter duplication), and an advisory-only `CommandReviewer` seam.
-- **Provider-neutral Turn IR & Gateway (`afc-adapters`)**: Canonical `TurnRequest`/`TurnResponse`/`TurnItem` IR with opaque reasoning passthrough (`OpaqueReasoning`), explicit fail-closed `ReasoningEffort`, `FixtureAdapter`, `OpenAiResponsesAdapter`, `GeminiGenerateContentAdapter`, generic `GatewayAdapter`, and framework-independent `TurnHandler<A, C, M, U>`.
+Paste this block into an `AGENTS.md` or hand it directly to another agent to delegate coding tasks or independent code reviews to `afc`:
 
-## Workspace Layout
+````markdown
+## Using `afc` (Always Factory Coding)
+
+Use `afc` to delegate bounded coding tasks or read-only cross-provider code reviews from a clean git worktree or sandbox:
+
+- **Silent coding run (3-line summary on stdout)**:
+  ```bash
+  afc run \
+    --provider openai --model <MODEL> --effort medium --retries 2 \
+    -C /path/to/worktree --output-dir /tmp/afc-runs --yes -q \
+    "<clear task, owned files, and exact verification commands>"
+  ```
+  `afc -q` suppresses step progress and prints strictly 3 redacted lines:
+  `summary:`, `verified:`, and `files:` (or `status:`, `error:`, `steps:` if unfinished).
+
+- **Read-only cross-provider code review** (use a different provider than the author):
+  ```bash
+  afc run \
+    --provider gemini --model <AUDITOR_MODEL> --effort medium --retries 2 \
+    -C /path/to/worktree --yes \
+    "Review git diff origin/main...HEAD. Do not modify any files. Report scope, actionable findings, and a merge recommendation in finish. Confirm git status --short is clean."
+  ```
+
+- **Rules**:
+  - Pass `--yes` only inside an isolated worktree, container, or sandbox (`afc`'s built-in `ShellExecutor` is **not** an OS sandbox). Without `--yes`, `afc` prompts `[Y/n/a]` before every command and fails closed on non-TTY stdin.
+  - Explicit `--provider` and `--model` flags always override `AFC_PROVIDER` / `AFC_MODEL`. Never pass API keys as CLI flags; use env vars (`OPENAI_API_KEY`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`) or macOS Keychain (`--no-keychain` in CI).
+  - Use `--output-dir <DIR>` to persist durable `<run_id>.json` snapshots and JSONL event logs, and `afc inspect <file> -q` to summarize any saved run later.
+````
+
+---
+
+## Install & Try Offline in 10 Seconds
+
+Requires Rust (`rust-toolchain.toml` pins `1.100.1`):
+
+```bash
+# Build and install the `afc` binary
+cargo +stable install --path crates/afc
+```
+
+Run the 100% offline fixture smoke test (real shell execution in a temp workspace, active-secret redaction, structured `finish`, zero network calls):
+
+```bash
+afc demo -q
+```
+
+Output:
+
+```text
+summary:  Created artifact.txt in the temporary workspace and confirmed secret redaction.
+verified: Executed shell command creating artifact.txt, verified its contents ('hello from afc'), and confirmed active secret output was redacted.
+files:    artifact.txt
+```
+
+Drop `-q` to inspect the full run summary, charter SHA-256 receipt, observations, and per-step token receipts:
+
+```bash
+afc demo
+```
+
+---
+
+## Concrete Examples
+
+### 1. Do the task and report what changed in 3 lines (`-q`)
+
+Set optional defaults once (or pass `--provider` and `--model` explicitly on every call—flags always take precedence):
+
+```bash
+export AFC_PROVIDER=openai
+export AFC_MODEL=gpt-5.2
+export OPENAI_API_KEY="sk-..."
+
+afc run --yes -q -C ./my-repo \
+  "Fix the off-by-one bug in src/parser.rs, add a regression test, and run cargo test."
+```
+
+Stdout (nothing else printed while running; exit code `0` on completion):
+
+```text
+summary:  Fixed off-by-one slice bound in src/parser.rs and added parser_trailing_byte_regression test.
+verified: cargo test passed (42 passed, 0 failed).
+files:    src/parser.rs, tests/parser_tests.rs
+```
+
+> **Note:** Interactive approval (`[Y/n/a]`) still prompts under `-q` unless `--yes` is passed. Pre-run configuration or transport errors still report to `stderr` with a non-zero exit code.
+
+### 2. Cross-provider read-only code review
+
+Have a model from a different provider review a branch diff before merge:
+
+```bash
+afc run \
+  --provider gemini --model gemini-2.5-pro \
+  --effort medium --retries 2 \
+  -C /path/to/pr-worktree \
+  --output-dir /tmp/afc-reviews \
+  "Inspect git diff origin/main...HEAD. Do not edit any files. Check for bugs, security/redaction issues, and test gaps. Verify git status --short is empty and report findings + Approve/Request changes in finish."
+```
+
+Because `afc` runs interactively by default (without `--yes`), you can approve read-only `git diff` / `sed` commands one by one—or run with `--yes` inside a read-only container/sandbox.
+
+### 3. Live advisory auditing on every `exec` command
+
+Audit every proposed shell command with an independent model from another provider before execution:
+
+```bash
+afc run \
+  --provider openai --model gpt-5.2 \
+  --reviewer-provider gemini --reviewer-model gemini-2.5-pro \
+  --reviewer-effort low \
+  --retries 2 \
+  -C ./my-repo \
+  "Refactor retry backoff and run the test suite"
+```
+
+During execution, each command gets an independent verdict surfaced in the approval prompt, live `stderr`, and persisted `RunState.reviews`:
+
+```text
+[step 1] review: [Allow] Command runs cargo test inside the assigned workspace without modifying external state. (advisory)
+```
+
+- The auditor sees **only** the active canonical charter (`id`/`revision`), task, `cwd`, and proposed command—never the primary conversation, `AGENTS.md`, or primary reasoning traces.
+- Reviews are **strictly advisory**: `Allow` never bypasses `PromptApprovalGate`, and unavailable or malformed auditors degrade safely to a redacted `Caution`.
+- Any combination of `openai`, `gemini`, and `anthropic` works for primary and reviewer.
+
+### 4. Machine-readable JSON & durable run inspection
+
+Emit pure redacted JSON on `stdout` (silencing `stderr` progress) and save durable `<run_id>.json` + `<run_id>.events.jsonl` artifacts:
+
+```bash
+afc run \
+  --provider anthropic --model claude-sonnet-4-5 \
+  --effort medium --retries 2 \
+  --output-dir .afc-runs --yes --json \
+  "Add --version flag tests and verify with cargo test" \
+  | jq '.finish'
+```
+
+Inspect any saved snapshot later in full, JSON, or 3-line quiet format:
+
+```bash
+afc inspect .afc-runs/<run_id>.json
+afc inspect .afc-runs/<run_id>.json -q
+afc inspect .afc-runs/<run_id>.json --json
+```
+
+---
+
+## Providers & Credentials
+
+There is intentionally **no `--api-key` CLI flag**. Credentials resolve **env-first**, with an optional read-only macOS Keychain fallback (default service `afc`; disable in CI/scripts with `--no-keychain`). Resolved secrets are automatically registered with `SecretRedactor` before any prompt, command, log, or snapshot is emitted.
+
+| Provider (`--provider`) | Environment Variable(s) | macOS Keychain Account (`-s afc`) | Wire Auth |
+|---|---|---|---|
+| `openai` | `OPENAI_API_KEY` | `openai-api-key` | `Authorization: Bearer` (Responses API, `store: false`) |
+| `gemini` | `GEMINI_API_KEY`, then `GOOGLE_API_KEY` | `gemini-api-key` | `x-goog-api-key` header (never URL query params) |
+| `anthropic` | `ANTHROPIC_API_KEY` | `anthropic-api-key` | `x-api-key` + `anthropic-version: 2023-06-01` (`/v1/messages`) |
+
+Store keys once in macOS Keychain (prompts interactively without putting secrets in shell history or argv):
+
+```bash
+security add-generic-password -U -s afc -a openai-api-key -w
+security add-generic-password -U -s afc -a gemini-api-key -w
+security add-generic-password -U -s afc -a anthropic-api-key -w
+```
+
+Use `--keychain-service <SERVICE>` to read from a different Keychain service, or `--no-keychain` to require environment variables only.
+
+**Optional `AFC_PROVIDER` / `AFC_MODEL` fallbacks:** When `--provider` or `--model` is omitted on `afc run`, `afc` falls back to `AFC_PROVIDER` (`openai`, `gemini`, or `anthropic`, case-insensitive) and `AFC_MODEL`. Explicit CLI flags always win. Missing, blank, or invalid values fail closed without echoing raw invalid `AFC_PROVIDER` contents or substituting a default.
+
+---
+
+## Security & Execution Boundaries
+
+- **Honest non-sandbox boundary**: `ShellExecutor` scopes `cwd`, allowlists environment variables, redacts active secrets, enforces timeouts, and enforces approval/review hooks—it is **not** an OS or container sandbox. Run `afc` inside a container, microVM, or sandboxed `CommandExecutor` for untrusted code. See [RFC 0002: Execution Boundaries & Sandbox-Agnostic Delegation](context/rfcs/0002-execution-boundaries.md).
+- **Fail-closed approval by default**: `afc run` uses `PromptApprovalGate::stdio()` (`[Y/n/a]`) before every `exec` command: Enter/`y`/`yes` approves one command, `a`/`all`/`always` approves remaining commands in the current run, and `n`/`no`, unexpected input, EOF, or non-TTY stdin declines immediately without hanging. Pass `--yes` only when you explicitly want non-interactive auto-approval.
+- **Fail-closed models, effort, and endpoints**: No silent provider fallback or model substitution. `--effort <low|medium|high>` (default `medium`; `--no-effort` to omit) fails closed with `AfcError::UnsupportedReasoningEffort` if unsupported. `--endpoint` and `--reviewer-endpoint` are strictly validated by provider `EndpointPolicy`.
+- **Transport-only retries**: `--retries <N>` (default `0`) retries only transient model-query transport errors with bounded exponential backoff (`1s`–`30s`). Tool calls and `exec` commands are never retried; auth, protocol, model, effort, and cancellation errors fail fast.
+- **Anthropic thinking & replay**: Claude 4.6+ / 5.x models use `thinking: { type: "adaptive" }` + `output_config.effort`, while legacy 3.x–4.5 models use `thinking: { type: "enabled", budget_tokens }` (with `tool_choice: auto` under thinking and `any` under `--no-effort`). Only Anthropic-scoped signed thinking blocks are replayed to Anthropic.
+
+---
+
+## CLI Reference
+
+### `afc run [OPTIONS] <TASK>`
+
+| Flag | Default | Description |
+|---|---|---|
+| `--provider <openai\|gemini\|anthropic>` | `AFC_PROVIDER` | Explicit model provider (flags override env; no silent default) |
+| `--model <MODEL>` | `AFC_MODEL` | Explicit model ID (never silently substituted) |
+| `--effort <low\|medium\|high>` | `medium` | Reasoning effort (fail-closed; conflicts with `--no-effort`) |
+| `--no-effort` | `false` | Omit reasoning effort from outbound requests |
+| `-q, --quiet` | `false` | Silence progress; print strictly 3 redacted lines (conflicts with `--json`) |
+| `--json` | `false` | Emit redacted `RunState` JSON on `stdout` (silences `stderr` progress) |
+| `--yes` | `false` | Auto-approve `exec` commands (skips `[Y/n/a]` prompt) |
+| `-C, --cwd <DIR>` | `.` | Workspace root for command execution and ancestor `AGENTS.md` loading |
+| `--max-steps <N>` | `20` | Maximum agent turns before stopping |
+| `--max-output-tokens <N>` | unset | Optional per-turn output token limit |
+| `--timeout-secs <SECONDS>` | `120` | Per-turn HTTP timeout (`>= 1`) |
+| `--retries <N>` | `0` | Retry attempts for retryable model transport errors only (`1s`–`30s` backoff) |
+| `--endpoint <URL>` | provider default | Endpoint override validated by provider `EndpointPolicy` |
+| `--charter <PATH>` | neutral OSS charter | JSON `CharterSpec` file path enforcing `allowed_models` and SHA-256 receipt |
+| `--output-dir <DIR>` | unset | Save durable `<run_id>.json` snapshot and `<run_id>.events.jsonl` log |
+| `--keychain-service <SERVICE>` | `afc` | macOS Keychain service name when env vars are unset |
+| `--no-keychain` | `false` | Disable macOS Keychain lookup (require env vars only) |
+| `--reviewer-provider <PROVIDER>` | unset | Independent advisory auditor provider (requires `--reviewer-model`) |
+| `--reviewer-model <MODEL>` | unset | Explicit advisory auditor model (requires `--reviewer-provider`) |
+| `--reviewer-effort <EFFORT>` | inherits `--effort` | Advisory auditor effort |
+| `--reviewer-endpoint <URL>` | provider default | Advisory auditor endpoint override |
+
+### `afc demo` & `afc inspect`
+
+- `afc demo [--output-dir <DIR>] [--json | -q/--quiet]` — 100% offline fixture smoke run.
+- `afc inspect <RUN_FILE> [--json | -q/--quiet]` — Render a persisted `<run_id>.json` snapshot.
+
+---
+
+## Library & Workspace Architecture
+
+AFC is structured as a library-first Rust workspace (Edition 2024) with strict crate boundaries—embed `afc-core`, `afc-charter`, `afc-adapters`, or the `afc` facade (`CodeSpaceRunner`, `TurnHandler<A, C, M, U>`) directly without forking:
 
 ```text
 afc/
-├── Cargo.toml                         # Workspace root (Edition 2024, Apache-2.0)
+├── Cargo.toml                         # Workspace root (Edition 2024)
 ├── rust-toolchain.toml                # Pinned Rust toolchain (1.100.1)
 ├── context/rfcs/
-│   └── 0001-v0.1.0-architecture.md    # v0.1.0 architecture RFC
+│   ├── 0001-v0.1.0-architecture.md    # Core IR, Charter SDK, and TurnHandler architecture
+│   └── 0002-execution-boundaries.md   # Three deployment models & sandbox-agnostic delegation
 ├── crates/
-│   ├── afc-core/                      # Turn IR, bounded code loop, exec+finish, PromptApprovalGate, redaction, durable store
-│   ├── afc-charter/                   # CharterSpec, SHA-256 receipts, 3-channel composer, AGENTS.md loader
-│   ├── afc-adapters/                  # FixtureAdapter, OpenAI Responses, Gemini generateContent, GatewayAdapter, TurnHandler
-│   └── afc/                           # Public facade crate + reference `afc` CLI (`demo`, `inspect`, `run`)
+│   ├── afc-core/                      # Leaf crate: Turn IR, exec+finish loop, PromptApprovalGate, SecretRedactor, JsonRunStore
+│   ├── afc-charter/                   # Leaf crate: CharterSpec, SHA-256 receipts, 3-channel PromptComposer, 64 KiB AGENTS.md loader
+│   ├── afc-adapters/                  # OpenAI, Gemini, Anthropic, Fixture, GatewayAdapter, RetryModelClient, ModelCommandReviewer, TurnHandler
+│   └── afc/                           # Public facade (`CodeSpaceRunner`) + `afc` CLI (`run`, `demo`, `inspect`)
 └── examples/
-    └── charter-deployment/            # Neutral example of external charter injection without forking
+    └── charter-deployment/            # Neutral example of external server-resolved charter deployment
 ```
 
-## Quickstart (Offline-Safe)
-
-`rust-toolchain.toml` pins Rust `1.100.1`. In offline environments where the local `stable` toolchain is already at `1.100.1`, invoke Cargo with `+stable` and `--offline`:
+### Offline Verification (Zero Network / Zero API Keys)
 
 ```bash
-# Format check
 cargo +stable fmt --all -- --check
-
-# Lint (warnings denied)
 cargo +stable clippy --workspace --all-targets --offline -- -D warnings
-
-# Run the full offline test suite (zero live network/model calls)
 cargo +stable test --workspace --offline
-```
-
-### Offline Demo, Inspect & Deployment Example
-
-All tests, `afc demo`, `afc inspect`, and `charter-deployment` run 100% offline with zero live network or model calls:
-
-```bash
-# Run the offline fixture code-space smoke demo (exec + redaction + structured finish)
-cargo +stable run -p afc --offline -- demo
-
-# Inspect a saved run snapshot or event file
-cargo +stable run -p afc --offline -- inspect <path-to-run-file>
-
-# Run the neutral external charter deployment example
+cargo +stable run -p afc --offline -- demo -q
 cargo +stable run -p charter-deployment --offline
 ```
 
-### Live Inference (`afc run`)
+---
 
-Live model calls happen **only** when explicitly invoked via `afc run` with `--provider <openai|gemini|anthropic>` and `--model <MODEL>` (no silent provider fallback or model substitution):
+## Contributing & License
 
-```bash
-# OpenAI Responses adapter (reads OPENAI_API_KEY from environment)
-export OPENAI_API_KEY="sk-..."
-afc run --provider openai --model gpt-5.2 -C /path/to/repo "Inspect tests and report status"
-
-# Gemini generateContent adapter (reads GEMINI_API_KEY, falling back to GOOGLE_API_KEY;
-# authenticates strictly via x-goog-api-key header, never URL query params)
-export GEMINI_API_KEY="..."
-afc run --provider gemini --model gemini-2.5-pro -C /path/to/repo "Inspect tests and report status"
-```
-
-Key `afc run` options and security defaults:
-
-- **Credentials (env-first, read-only macOS Keychain fallback, auto-redacted)**: There is intentionally no `--api-key` CLI flag. Credentials resolve in order:
-  1. Environment variables: `OPENAI_API_KEY` (`openai`), or `GEMINI_API_KEY` then `GOOGLE_API_KEY` (`gemini`).
-  2. On macOS (unless `--no-keychain` is passed), read-only Keychain lookup via `/usr/bin/security find-generic-password` using the default service `afc` (override with `--keychain-service <SERVICE>`) and account `openai-api-key` or `gemini-api-key`:
-     ```bash
-     # Store keys once in macOS Keychain under the neutral `afc` service
-     security add-generic-password -U -s afc -a openai-api-key -w
-     security add-generic-password -U -s afc -a gemini-api-key -w
-     ```
-  Pass `--no-keychain` in CI or scripts to restrict resolution strictly to environment variables. Any resolved secret is automatically registered with `SecretRedactor` so it is scrubbed from prompts, command observations, CLI summaries, and persisted run artifacts.
-- **Interactive approval (fail-closed by default)**: By default, `afc run` uses `PromptApprovalGate::stdio()` (`[Y/n/a]`) before every `exec` command: pressing Enter or `y`/`yes` approves the command, `a`/`all`/`always` approves it and all remaining commands for the current run, and `n`/`no`, unexpected input, EOF, or non-TTY stdin declines immediately without hanging. Pass `--yes` only when you explicitly want non-interactive auto-approval.
-- **Env fallbacks**: when omitted, `--provider` and `--model` fall back to `AFC_PROVIDER` (`openai`, `gemini`, or `anthropic`; trimmed, case-insensitive) and `AFC_MODEL` (trimmed, non-empty). Explicit flags always take precedence. Unknown values or a missing provider/model fail closed; no default is ever substituted. Anthropic credentials use `ANTHROPIC_API_KEY`.
-- **Quiet mode**: `-q` / `--quiet` (conflicts with `--json`, available on `run`, `demo`, and `inspect`) suppresses live progress and prints strictly three secret-redacted lines for terminal run states: `summary:`, `verified:`, `files:` (or `status:`, `error:`, `steps:` when a run ends without finish; setup/transport errors report to `stderr` with a non-zero exit code). Interactive approval still prompts on `afc run -q` unless `--yes` is passed.
-- **Live step progress**: During interactive `afc run`, concise `SecretRedactor`-scrubbed step progress streams to `stderr` (omitted when `--json` is passed so output stays pure JSON).
-- **Reasoning effort (fail-closed) & request timeout**: `--effort <low|medium|high>` defaults to `medium`; pass `--no-effort` to omit it. Adapters return `AfcError::UnsupportedReasoningEffort` rather than silently ignoring an unsupported effort setting. Use `--timeout-secs <SECONDS>` (default `120`, must be `>= 1`) to allow longer HTTP timeouts for deep reasoning turns.
-- **Opt-in transport retries**: `--retries <N>` (u32, default `0`) retries only explicitly retryable transport errors from model queries, never tool dispatch or `exec` commands. Backoff starts at 1 second, doubles per retry, and is capped at 30 seconds per delay. At most `1 + N` query attempts are made. Retry progress is secret-redacted on `stderr` and suppressed under `--json`. Authentication, model/effort/protocol errors and cancellation are never retried.
-- **Additional flags**: `-C, --cwd <PATH>` (default `.`), `--max-steps <N>` (default `20`), `--max-output-tokens <N>`, `--endpoint <URL>` (validated by provider `EndpointPolicy`), `--charter <PATH>` (optional JSON `CharterSpec`), `--output-dir <PATH>`, `--keychain-service <SERVICE>` (default `afc`), `--no-keychain`, `--timeout-secs <SECONDS>` (default `120`), and `--json`.
-
-## License
+Contributions are welcome—see [CONTRIBUTING.md](CONTRIBUTING.md) for crate invariants, DCO signoff (`git commit -s`), and PR checks.
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
-
-### Independent cross-provider advisory command review
-
-Optionally audit each proposed shell command with a separate model, even from a
-different provider:
-
-```bash
-afc run --provider openai --model PRIMARY_MODEL \
-  --reviewer-provider gemini --reviewer-model AUDITOR_MODEL \
-  --reviewer-effort high --no-keychain 'Inspect and test this workspace'
-```
-
-Set provider credentials in `OPENAI_API_KEY` and/or `GEMINI_API_KEY`
-(`GOOGLE_API_KEY` fallback). The reviewer uses the same env-first, read-only macOS
-Keychain lookup (`--keychain-service`, `--no-keychain`); there is no reviewer API
-key flag. Both credentials are registered for secret redaction immediately.
-
-The auditor receives only the active canonical charter (including id/revision),
-user task, workspace cwd and proposed command: never the primary conversation,
-project instructions or opaque reasoning trace. OpenAI uses Responses with
-`store: false` and Bearer header auth; Gemini uses `generateContent` with header-only
-`x-goog-api-key` auth. Both require a structured allow/caution/block verdict and
-model confirmation. Unsupported configured effort fails closed.
-
-`--reviewer-provider` and `--reviewer-model` must be supplied together.
-`--reviewer-effort` defaults to primary `--effort` (or omitted under `--no-effort`);
-`--reviewer-endpoint` optionally overrides the provider-policy-validated endpoint.
-Both optional flags require the provider/model pair. `--timeout-secs` and
-`--retries` also apply to the auditor (default zero retries; transient transport
-errors only, bounded 1–30 second backoff).
-
-Reviews are **strictly advisory**: even `allow` cannot bypass the approval gate,
-and `block` never silently suppresses an explicitly approved command. Unavailable
-or malformed auditors produce a redacted `caution`, not an implicit allow or a
-failed run. Verdicts and reasons appear in the approval prompt, live stderr and
-persisted `RunState.reviews`, including under `--yes`. `--json` silences progress
-and retry notices, not review recording. `afc run` and `afc inspect` show a
-`Reviews (N)` section when reviews exist. `ModelCommandReviewer` is also exported
-from `afc-adapters` and `afc`, implements the existing charter/core reviewer seams,
-and supports injectable `HttpTransport`, retry sleeper and redacted observer for
-fully offline testing.
-
-### Anthropic Messages API
-
-Use an explicit Anthropic model with an environment credential or read-only macOS
-Keychain fallback (default service `afc`):
-
-```bash
-security add-generic-password -U -s afc -a anthropic-api-key -w
-afc run --provider anthropic --model claude-sonnet-4-5 --effort high "Run tests and fix failures"
-# Alternatively, set ANTHROPIC_API_KEY in your environment; it takes precedence.
-# --no-keychain disables Keychain lookup; --keychain-service selects another service.
-```
-
-Independent advisory review can use a different provider from the coding model:
-
-```bash
-afc run --provider openai --model gpt-5-codex \
-  --reviewer-provider anthropic --reviewer-model claude-sonnet-4-5 "Review and test changes"
-```
-
-Anthropic requests use `/v1/messages`, `x-api-key`, and version `2023-06-01`.
-Charter, protocol, and project instructions remain separate system blocks.
-Extended thinking uses `tool_choice: auto` (forced tool choice is incompatible
-with thinking); AFC still rejects text-only turns and requires bounded `exec` or
-`finish` calls. Without reasoning effort (`--no-effort`), tool choice is `any`.
-Only Anthropic-scoped signed thinking blocks are replayed to Anthropic.
-Reviews remain advisory and never grant execution authority. No live API calls
-are made by tests or default demo commands.
