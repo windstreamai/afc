@@ -76,8 +76,10 @@ fn workspace_contains_no_proprietary_tokens() {
         root.join("crates"),
         root.join("examples"),
         root.join("context"),
+        root.join(".github"),
         root.join("README.md"),
         root.join("AGENTS.md"),
+        root.join("CONTRIBUTING.md"),
     ];
 
     let mut files = Vec::new();

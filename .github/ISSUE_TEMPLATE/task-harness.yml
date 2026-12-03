@@ -1,0 +1,67 @@
+name: Task harness (autonomous / RSI)
+description: Bounded engineering task structured for human contributors or headless AFC execution
+title: "task: "
+labels: ["task-harness"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template to specify a bounded, self-contained task that either a contributor or a headless `afc` run can execute and verify deterministically. See [`CONTRIBUTING.md`](https://github.com/windstreamai/afc/blob/main/CONTRIBUTING.md) and [`AGENTS.md`](https://github.com/windstreamai/afc/blob/main/AGENTS.md) for repository invariants.
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal & motivation
+      description: Concise statement of what problem this solves and why it belongs in AFC.
+      placeholder: "Example: Add an explicit opt-in --retries <N> flag on `afc run` for retryable transport errors."
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Target crate(s) & file scope
+      description: Which crates/files are in scope (and any files or crates that must NOT be modified).
+      placeholder: |
+        In scope:
+        - `crates/afc-adapters/`
+        - `crates/afc/src/main.rs`
+
+        Out of scope:
+        - No changes to `crates/afc-charter/`
+    validations:
+      required: true
+  - type: textarea
+    id: invariants
+    attributes:
+      label: Invariants & constraints to preserve
+      description: Architectural, security, or OSS hygiene invariants that must not regress.
+      value: |
+        - Preserve leaf crate boundaries (`afc-core` and `afc-charter` remain independent).
+        - Preserve bounded `code` space (`exec` + sole-call structured `finish`), 3-channel prompt separation, and fail-closed `ReasoningEffort` / model checks.
+        - Zero live network/model calls in unit/integration tests; zero proprietary strings (`oss_hygiene` must pass).
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Concrete observable behaviors and test cases required for completion.
+      placeholder: |
+        - [ ] Behavior 1 verified by offline unit/contract tests
+        - [ ] Docs/README updated if public API or CLI flags changed
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification commands
+      description: Exact commands that must pass before calling `finish` or opening a PR.
+      value: |
+        ```bash
+        cargo +stable fmt --all -- --check
+        cargo +stable clippy --workspace --all-targets -- -D warnings
+        cargo +stable test --workspace
+        cargo +stable run -p afc -- demo
+        cargo +stable run -p charter-deployment
+        ```
+    validations:
+      required: true

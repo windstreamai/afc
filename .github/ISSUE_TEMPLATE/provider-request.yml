@@ -1,0 +1,42 @@
+name: Model provider / gateway request
+description: Request a new LLM provider or gateway wire adapter for afc-adapters
+title: "Provider request: "
+labels: ["enhancement", "adapters"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before opening a new issue, check [open provider requests](https://github.com/windstreamai/afc/issues?q=is%3Aissue+is%3Aopen+in%3Atitle+%22Provider+request%22) and the built-in adapters in [`crates/afc-adapters`](https://github.com/windstreamai/afc/tree/main/crates/afc-adapters) (`FixtureAdapter`, `OpenAiResponsesAdapter`, `GeminiGenerateContentAdapter`, `GatewayAdapter`).
+  - type: input
+    id: provider
+    attributes:
+      label: Provider / gateway name & API docs
+      description: Provider or protocol name and link to official HTTP wire documentation.
+      placeholder: "Anthropic Messages API — https://docs.anthropic.com/en/api/messages"
+    validations:
+      required: true
+  - type: textarea
+    id: wire_contract
+    attributes:
+      label: Auth, tool calling, and 3-channel prompt mapping
+      description: How does the API authenticate (header name—never URL query params), map system/developer instructions without duplicating charters, and enforce strict tool calling for `exec` and `finish`?
+    validations:
+      required: true
+  - type: textarea
+    id: reasoning
+    attributes:
+      label: Reasoning effort & opaque reasoning replay
+      description: Does the API support explicit reasoning effort (`Low` / `Medium` / `High`) and stateless replay of signed/encrypted reasoning blocks (`OpaqueReasoning`)? If effort is unsupported, note how fail-closed rejection (`AfcError::UnsupportedReasoningEffort`) should behave.
+    validations:
+      required: false
+  - type: textarea
+    id: confirmation
+    attributes:
+      label: Model confirmation & usage metadata
+      description: How does the response confirm the served model ID, terminal stop reason, and token usage (including cached/reasoning tokens)?
+    validations:
+      required: false
+  - type: markdown
+    attributes:
+      value: |
+        Want to build this adapter yourself? [`CONTRIBUTING.md`](https://github.com/windstreamai/afc/blob/main/CONTRIBUTING.md) explains pure offline wire translators, injectable `HttpTransport`, `EndpointPolicy`, and contract test requirements.
