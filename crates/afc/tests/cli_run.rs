@@ -1036,3 +1036,105 @@ fn cli_run_exec_cmd_and_exec_endpoint_work_end_to_end_offline() {
         "expected teardown failure message on stderr: {stderr3}"
     );
 }
+
+#[test]
+fn cli_run_ingests_varlock_env_sensitive_secrets_and_strips_blob_from_exec() {
+    let varlock_secret = "varlock-dsn-canary-7733";
+    let varlock_blob = serde_json::json!({
+        "blobFormatVersion": 1,
+        "config": {
+            "APP_NAME": { "value": "public-demo-app", "isSensitive": false },
+            "PRIMARY_DSN": { "value": varlock_secret, "isSensitive": true }
+        }
+    })
+    .to_string();
+
+    let ws = tempfile::tempdir().expect("temp workspace");
+    std::fs::write(
+        ws.path().join("app.log"),
+        format!("app=public-demo-app dsn={varlock_secret}\n"),
+    )
+    .expect("write fixture log");
+
+    let oai_exec = serde_json::json!({
+        "id": "resp_v1",
+        "model": "stub-model",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "call_v1",
+            "name": "exec",
+            "arguments": "{\"command\":\"cat app.log && echo has_blob=${__VARLOCK_ENV:+yes}\"}"
+        }],
+        "usage": { "input_tokens": 10, "output_tokens": 5 }
+    })
+    .to_string();
+    let oai_finish = serde_json::json!({
+        "id": "resp_v2",
+        "model": "stub-model",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "call_v2",
+            "name": "finish",
+            "arguments": format!(
+                "{{\"summary\":\"checked public-demo-app and {varlock_secret}\",\"verification\":\"ok\",\"changed_files\":[]}}"
+            )
+        }],
+        "usage": { "input_tokens": 12, "output_tokens": 6 }
+    })
+    .to_string();
+
+    let (oai_base, oai_reqs, oai_handle) = spawn_local_http_server(vec![
+        ("200 OK".into(), oai_exec),
+        ("200 OK".into(), oai_finish),
+    ]);
+
+    let out = afc_bin()
+        .env("OPENAI_API_KEY", "sk-stub-varlock-openai")
+        .env("__VARLOCK_ENV", &varlock_blob)
+        .args([
+            "run",
+            "--no-keychain",
+            "--provider",
+            "openai",
+            "--model",
+            "stub-model",
+            "-C",
+            ws.path().to_str().unwrap(),
+            "--endpoint",
+            &format!("{oai_base}/v1/responses"),
+            "--yes",
+            "--json",
+            "check varlock redaction",
+        ])
+        .output()
+        .expect("run afc with __VARLOCK_ENV");
+    oai_handle.join().unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !stdout.contains(varlock_secret),
+        "Varlock @sensitive secret leaked to stdout JSON: {stdout}"
+    );
+    assert!(stdout.contains("public-demo-app"), "{stdout}");
+
+    let second_req_body = &oai_reqs.lock().unwrap()[1].2;
+    assert!(
+        !second_req_body.contains(varlock_secret),
+        "Varlock @sensitive secret leaked into LLM observation: {second_req_body}"
+    );
+    assert!(
+        second_req_body.contains("has_blob="),
+        "expected has_blob check: {second_req_body}"
+    );
+    assert!(
+        !second_req_body.contains("has_blob=yes"),
+        "__VARLOCK_ENV must be stripped from exec subprocess: {second_req_body}"
+    );
+}

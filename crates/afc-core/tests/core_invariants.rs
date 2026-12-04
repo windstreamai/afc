@@ -1734,3 +1734,39 @@ async fn teardown_invoked_on_all_exit_paths_and_bounded_on_hang() {
     assert_eq!(saved.id, "run-cancel-hang");
     assert_eq!(saved.status, RunStatus::Cancelled);
 }
+
+#[test]
+fn varlock_env_registers_only_sensitive_values_and_strips_varlock_vars() {
+    assert!(is_secret_env_name("__VARLOCK_ENV"));
+    assert!(is_secret_env_name("__VARLOCK_ENV_KEY"));
+
+    let blob = serde_json::json!({
+        "blobFormatVersion": 1,
+        "config": {
+            "APP_NAME": { "value": "demo-app", "isSensitive": false },
+            "PRIMARY_DSN": { "value": "custom-dsn-canary-4422", "isSensitive": true },
+            "TINY_FLAG": { "value": "1", "isSensitive": true },
+            "MISSING_VAL": { "isSensitive": true }
+        }
+    })
+    .to_string();
+
+    let mut redactor = SecretRedactor::new();
+    let count = redactor.register_varlock_env(&blob);
+    assert_eq!(count, 1);
+
+    let scrubbed = redactor.redact("app=demo-app flag=1 dsn=custom-dsn-canary-4422");
+    assert_eq!(scrubbed, "app=demo-app flag=1 dsn=[REDACTED]");
+
+    // Malformed or encrypted blobs are ignored gracefully.
+    assert_eq!(redactor.register_varlock_env("not-json-encrypted-blob"), 0);
+
+    // ShellExecutor strips __VARLOCK_ENV even if explicitly added to allowed_env_vars.
+    let mut cfg = ShellExecutorConfig::new("/tmp");
+    cfg.allowed_env_vars.push("__VARLOCK_ENV".to_string());
+    let env = cfg.build_isolated_env(vec![
+        ("PATH", "/usr/bin:/bin"),
+        ("__VARLOCK_ENV", blob.as_str()),
+    ]);
+    assert!(!env.contains_key("__VARLOCK_ENV"));
+}
