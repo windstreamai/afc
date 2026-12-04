@@ -46,3 +46,8 @@ This repository is Apache-2.0 open source. **Never** commit or embed:
 - Internal API keys, bearer tokens, or proprietary token prefixes.
 
 Describe external/first-party charter deployments and managed gateways generically, and keep the automated OSS hygiene integration test (`crates/afc/tests/oss_hygiene.rs`) passing at all times.
+
+## Model Reference Hygiene
+
+- Keep model references across `README.md`, RFCs, examples, comments, and non-legacy tests in **current-generation public API models** (e.g., OpenAI `gpt-6-astra` / `gpt-6.1-sol`, Google `gemini-4-carbon` / `gemini-4-neon` / `gemini-4-hydrogen`, Anthropic `claude-opus-5-5` / `claude-sonnet-5-5` / `claude-haiku-5-5`).
+- Only retain older model versions where they serve a concrete illustrative or backward-compatibility need (such as testing pre-4.6 Anthropic budget-based thinking fallback).

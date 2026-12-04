@@ -37,18 +37,18 @@ An external orchestrator (container runtime, CI job, or sandbox router such as `
 
 ```bash
 # Docker container
-afc run --provider openai --model gpt-5.2 \
+afc run --provider openai --model gpt-6-astra \
   --exec-cmd "docker exec -i devbox /bin/bash -c" \
   "Fix the failing unit test"
 
 # External sandbox router CLI (e.g., hourglass)
-afc run --provider openai --model gpt-5.2 \
+afc run --provider openai --model gpt-6.1-sol \
   --exec-cmd "hourglass exec --sandbox sbx_123 -- /bin/bash -c" \
   "Fix the failing unit test"
 
-# Local Linux namespace / SSH / macOS wrapper
-afc run --provider gemini --model gemini-3.6-flash \
-  --exec-cmd "ssh devbox -- /bin/bash -c" \
+# Local Linux namespace / argv-preserving wrapper script
+afc run --provider gemini --model gemini-4-hydrogen \
+  --exec-cmd "bwrap --ro-bind /usr /usr --bind . /work --chdir /work /bin/bash -c" \
   "Inspect the test suite"
 ```
 
