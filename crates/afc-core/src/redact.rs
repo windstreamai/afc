@@ -88,7 +88,14 @@ pub fn is_secret_env_name(name: &str) -> bool {
 
     if matches!(
         normalized.as_str(),
-        "pwd" | "pass" | "auth" | "key" | "api_secret" | "x_api_key"
+        "pwd"
+            | "pass"
+            | "auth"
+            | "key"
+            | "api_secret"
+            | "x_api_key"
+            | "__varlock_env"
+            | "__varlock_env_key"
     ) {
         return true;
     }
@@ -146,6 +153,39 @@ impl SecretRedactor {
         // Sort longest-first so longer composite secrets match before shorter substrings.
         self.active_secrets
             .sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    }
+
+    /// Parses a Varlock `__VARLOCK_ENV` JSON blob (`config.<KEY> = { value, isSensitive }`)
+    /// and registers every `@sensitive` string value (length >= 4) as an active secret.
+    ///
+    /// Returns the number of newly registered secrets. Malformed, empty, or encrypted
+    /// payloads are ignored safely without failing the run.
+    pub fn register_varlock_env(&mut self, varlock_env_json: &str) -> usize {
+        const MIN_VARLOCK_SECRET_LEN: usize = 4;
+
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(varlock_env_json) else {
+            return 0;
+        };
+        let Some(config) = parsed.get("config").and_then(serde_json::Value::as_object) else {
+            return 0;
+        };
+
+        let before = self.active_secrets.len();
+        for item in config.values() {
+            let is_sensitive = item
+                .get("isSensitive")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            if !is_sensitive {
+                continue;
+            }
+            if let Some(val) = item.get("value").and_then(serde_json::Value::as_str)
+                && val.trim().len() >= MIN_VARLOCK_SECRET_LEN
+            {
+                self.register_secret(val);
+            }
+        }
+        self.active_secrets.len().saturating_sub(before)
     }
 
     /// Returns `true` if any registered active secret appears verbatim in `text`.

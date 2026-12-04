@@ -282,6 +282,9 @@ async fn run_live(
     let resolved_cred = resolve_provider_credential(provider.into(), &cred_options)?;
     let api_key = resolved_cred.secret;
     let mut redactor = build_active_secret_redactor(&api_key);
+    if let Ok(varlock_env) = std::env::var("__VARLOCK_ENV") {
+        redactor.register_varlock_env(&varlock_env);
+    }
     let exec_token = std::env::var("AFC_EXEC_TOKEN")
         .ok()
         .map(|v| v.trim().to_string())
