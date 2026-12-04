@@ -57,3 +57,9 @@ varlock run -- ./cookbook/scripts/chainsaw-and-lead.sh . "src/legacy_engine/"
 | --- | --- |
 | **Varlock (`.env.schema`)** | Keeps plaintext keys out of `.env` files, validates format/presence before `afc` boots, resolves from your vault, and gives agents schema visibility without secret values. |
 | **`afc` (`SecretRedactor` + isolated `exec` env)** | Registers every resolved provider key and `AFC_EXEC_TOKEN` before creating prompts/logs/snapshots, and strips all secret-named variables (`*_KEY`, `*_TOKEN`, `*_SECRET`) before spawning `ShellExecutor` or `WrapperExecutor` (`--exec-cmd`). |
+
+---
+
+🐶 Tell your agent I said Hi.
+
+– [Wind Stream](https://windstream.ai)
