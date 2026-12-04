@@ -180,7 +180,7 @@ mod tests {
         let buf = SharedBuf::default();
         let sink = ProgressSink::with_writer(
             buf.clone(),
-            "gemini-2.5-pro",
+            "gemini-4-carbon",
             Some(ReasoningEffort::High),
             redactor,
         );
@@ -241,7 +241,7 @@ mod tests {
 
         let lines: Vec<&str> = rendered.lines().collect();
         assert_eq!(lines.len(), 6, "unexpected lines:\n{rendered}");
-        assert_eq!(lines[0], "[step 1] querying gemini-2.5-pro (high)...");
+        assert_eq!(lines[0], "[step 1] querying gemini-4-carbon (high)...");
         assert_eq!(
             lines[1],
             "[step 1] review [caution]: Mentions key [REDACTED] in command"
@@ -260,7 +260,7 @@ mod tests {
         let secret = "super_long_secret_value_0123456789xyz";
         let redactor = SecretRedactor::with_secrets([secret]);
         let buf = SharedBuf::default();
-        let sink = ProgressSink::with_writer(buf.clone(), "gpt-5-codex", None, redactor);
+        let sink = ProgressSink::with_writer(buf.clone(), "gpt-6-astra", None, redactor);
 
         sink.emit(&AgentEvent::QueryStarted { step: 1 });
         // Place secret straddling the 100-char preview boundary to prove redaction happens FIRST.
@@ -275,7 +275,7 @@ mod tests {
         let rendered = buf.contents();
         assert!(!rendered.contains("super_long_secret"));
         let lines: Vec<&str> = rendered.lines().collect();
-        assert_eq!(lines[0], "[step 1] querying gpt-5-codex...");
+        assert_eq!(lines[0], "[step 1] querying gpt-6-astra...");
         assert!(lines[1].starts_with("[step 1] denied: "));
         assert!(lines[1].ends_with("..."));
     }

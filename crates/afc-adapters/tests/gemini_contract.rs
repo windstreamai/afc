@@ -78,26 +78,26 @@ fn gemini_endpoint_builder_prevents_path_traversal_and_query_key_leaks() {
 
     let official = build_gemini_endpoint(
         "https://generativelanguage.googleapis.com",
-        "gemini-2.5-pro",
+        "gemini-4-carbon",
         &policy,
     )
     .expect("official endpoint builds cleanly");
     assert_eq!(
         official,
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent"
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-carbon:generateContent"
     );
 
-    let local = build_gemini_endpoint("http://127.0.0.1:8787/", "gemini-2.5-flash", &policy)
+    let local = build_gemini_endpoint("http://127.0.0.1:8787/", "gemini-4-hydrogen", &policy)
         .expect("localhost relay builds cleanly");
     assert_eq!(
         local,
-        "http://127.0.0.1:8787/v1beta/models/gemini-2.5-flash:generateContent"
+        "http://127.0.0.1:8787/v1beta/models/gemini-4-hydrogen:generateContent"
     );
 
     // Reject path traversal and query injection in model names
     assert!(validate_gemini_model_name("../evil").is_err());
-    assert!(validate_gemini_model_name("gemini-2.5-pro?key=leak").is_err());
-    assert!(validate_gemini_model_name("gemini-2.5-pro/../../v1").is_err());
+    assert!(validate_gemini_model_name("gemini-4-carbon?key=leak").is_err());
+    assert!(validate_gemini_model_name("gemini-4-carbon/../../v1").is_err());
     assert!(validate_gemini_model_name("gemini:pro").is_err());
     assert!(validate_gemini_model_name("").is_err());
 
@@ -105,7 +105,7 @@ fn gemini_endpoint_builder_prevents_path_traversal_and_query_key_leaks() {
     assert!(
         build_gemini_endpoint(
             "https://generativelanguage.googleapis.com?key=secret",
-            "gemini-2.5-pro",
+            "gemini-4-carbon",
             &policy
         )
         .is_err()
@@ -113,29 +113,29 @@ fn gemini_endpoint_builder_prevents_path_traversal_and_query_key_leaks() {
     assert!(
         build_gemini_endpoint(
             "https://user:pass@generativelanguage.googleapis.com",
-            "gemini-2.5-pro",
+            "gemini-4-carbon",
             &policy
         )
         .is_err()
     );
-    assert!(build_gemini_endpoint("https://evil.example.com", "gemini-2.5-pro", &policy).is_err());
+    assert!(build_gemini_endpoint("https://evil.example.com", "gemini-4-carbon", &policy).is_err());
 
     // Explicit full endpoint matching the requested model succeeds.
     let explicit_ok = build_gemini_endpoint(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent",
-        "gemini-2.5-pro",
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-carbon:generateContent",
+        "gemini-4-carbon",
         &policy,
     )
     .expect("explicit matching endpoint succeeds");
     assert_eq!(
         explicit_ok,
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent"
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-carbon:generateContent"
     );
 
     // Explicit full endpoint targeting a DIFFERENT model must fail closed with ModelMismatch.
     let mismatched = build_gemini_endpoint(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
-        "gemini-2.5-pro",
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent",
+        "gemini-4-carbon",
         &policy,
     )
     .expect_err("mismatched explicit model endpoint must fail closed");
@@ -144,14 +144,14 @@ fn gemini_endpoint_builder_prevents_path_traversal_and_query_key_leaks() {
         AfcError::ModelMismatch {
             ref requested,
             ref returned
-        } if requested == "gemini-2.5-pro" && returned == "gemini-2.5-flash"
+        } if requested == "gemini-4-carbon" && returned == "gemini-4-hydrogen"
     ));
 
     // Explicit full endpoint with nested/invalid path segments or empty model must fail closed.
     assert!(matches!(
         build_gemini_endpoint(
             "https://generativelanguage.googleapis.com/v1beta/models/a/b:generateContent",
-            "gemini-2.5-pro",
+            "gemini-4-carbon",
             &policy,
         ),
         Err(AfcError::InvalidProtocol(_))
@@ -159,7 +159,7 @@ fn gemini_endpoint_builder_prevents_path_traversal_and_query_key_leaks() {
     assert!(matches!(
         build_gemini_endpoint(
             "https://generativelanguage.googleapis.com/v1beta/models/:generateContent",
-            "gemini-2.5-pro",
+            "gemini-4-carbon",
             &policy,
         ),
         Err(AfcError::InvalidProtocol(_))
@@ -170,7 +170,7 @@ fn gemini_endpoint_builder_prevents_path_traversal_and_query_key_leaks() {
 fn gemini_encode_preserves_three_channels_strict_tools_effort_and_thought_signature() {
     let charter_text = "Charter: Prefer small, verifiable edits.".to_string();
     let mut req = sample_gemini_request(
-        "gemini-2.5-pro",
+        "gemini-4-carbon",
         Some(charter_text.clone()),
         Some(ReasoningEffort::High),
     );
@@ -272,7 +272,7 @@ fn gemini_encode_preserves_three_channels_strict_tools_effort_and_thought_signat
 fn gemini_decode_roundtrips_thoughts_generates_deterministic_call_ids_and_fails_closed() {
     let raw = json!({
         "responseId": "resp-gem-42",
-        "modelVersion": "gemini-2.5-pro-001",
+        "modelVersion": "gemini-4-carbon-001",
         "candidates": [{
             "finishReason": "STOP",
             "content": {
@@ -302,8 +302,8 @@ fn gemini_decode_roundtrips_thoughts_generates_deterministic_call_ids_and_fails_
         }
     });
 
-    let decoded = decode_gemini_response(&raw, "gemini-2.5-pro").expect("valid Gemini response");
-    assert_eq!(decoded.model, "gemini-2.5-pro");
+    let decoded = decode_gemini_response(&raw, "gemini-4-carbon").expect("valid Gemini response");
+    assert_eq!(decoded.model, "gemini-4-carbon");
     assert_eq!(decoded.provider.as_deref(), Some(GEMINI_PROVIDER_ID));
     assert_eq!(decoded.request_id.as_deref(), Some("resp-gem-42"));
     assert_eq!(decoded.stop_reason, StopReason::Completed);
@@ -347,7 +347,7 @@ fn gemini_decode_roundtrips_thoughts_generates_deterministic_call_ids_and_fails_
     ));
 
     // Re-encode with the decoded items + tool result and prove thoughtSignature replays faithfully!
-    let mut turn2 = sample_gemini_request("gemini-2.5-pro", None, Some(ReasoningEffort::Medium));
+    let mut turn2 = sample_gemini_request("gemini-4-carbon", None, Some(ReasoningEffort::Medium));
     turn2.items.extend(decoded.items.clone());
     turn2.items.push(TurnItem::ToolResult {
         call_id: call_id.clone(),
@@ -361,24 +361,24 @@ fn gemini_decode_roundtrips_thoughts_generates_deterministic_call_ids_and_fails_
 
     // Fail-closed: cross-family modelVersion substitution rejected
     let cross_family = json!({
-        "modelVersion": "gemini-2.5-flash",
+        "modelVersion": "gemini-4-hydrogen",
         "candidates": raw["candidates"]
     });
     assert!(matches!(
-        decode_gemini_response(&cross_family, "gemini-2.5-pro"),
+        decode_gemini_response(&cross_family, "gemini-4-carbon"),
         Err(AfcError::ModelMismatch { .. })
     ));
 
     // Fail-closed: non-STOP finishReason rejected
     let truncated = json!({
-        "modelVersion": "gemini-2.5-pro",
+        "modelVersion": "gemini-4-carbon",
         "candidates": [{
             "finishReason": "MAX_TOKENS",
             "content": { "role": "model", "parts": [{ "text": "cut off" }] }
         }]
     });
     assert!(matches!(
-        decode_gemini_response(&truncated, "gemini-2.5-pro"),
+        decode_gemini_response(&truncated, "gemini-4-carbon"),
         Err(AfcError::IncompleteResponse {
             stop_reason: StopReason::MaxTokens,
             ..
@@ -387,20 +387,20 @@ fn gemini_decode_roundtrips_thoughts_generates_deterministic_call_ids_and_fails_
 
     // Fail-closed: text-only response without any tool call rejected
     let text_only = json!({
-        "modelVersion": "gemini-2.5-pro",
+        "modelVersion": "gemini-4-carbon",
         "candidates": [{
             "finishReason": "STOP",
             "content": { "role": "model", "parts": [{ "text": "Here is my shell script: rm -rf /" }] }
         }]
     });
     assert!(matches!(
-        decode_gemini_response(&text_only, "gemini-2.5-pro"),
+        decode_gemini_response(&text_only, "gemini-4-carbon"),
         Err(AfcError::InvalidProtocol(_))
     ));
 
     // Fail-closed: unknown tool name rejected
     let unknown_tool = json!({
-        "modelVersion": "gemini-2.5-pro",
+        "modelVersion": "gemini-4-carbon",
         "candidates": [{
             "finishReason": "STOP",
             "content": {
@@ -410,7 +410,7 @@ fn gemini_decode_roundtrips_thoughts_generates_deterministic_call_ids_and_fails_
         }]
     });
     assert!(matches!(
-        decode_gemini_response(&unknown_tool, "gemini-2.5-pro"),
+        decode_gemini_response(&unknown_tool, "gemini-4-carbon"),
         Err(AfcError::InvalidProtocol(_))
     ));
 }
@@ -418,7 +418,7 @@ fn gemini_decode_roundtrips_thoughts_generates_deterministic_call_ids_and_fails_
 #[tokio::test]
 async fn gemini_adapter_uses_header_auth_never_query_param_and_enforces_fail_closed_effort() {
     let exec_resp = json!({
-        "modelVersion": "gemini-2.5-pro",
+        "modelVersion": "gemini-4-carbon",
         "candidates": [{
             "finishReason": "STOP",
             "content": {
@@ -438,7 +438,7 @@ async fn gemini_adapter_uses_header_auth_never_query_param_and_enforces_fail_clo
         }
     });
     let finish_resp = json!({
-        "modelVersion": "gemini-2.5-pro",
+        "modelVersion": "gemini-4-carbon",
         "candidates": [{
             "finishReason": "STOP",
             "content": {
@@ -468,7 +468,7 @@ async fn gemini_adapter_uses_header_auth_never_query_param_and_enforces_fail_clo
         GeminiGenerateContentAdapter::with_transport(config, transport.clone()).expect("valid");
 
     // Turn 1
-    let mut req = sample_gemini_request("gemini-2.5-pro", None, Some(ReasoningEffort::Low));
+    let mut req = sample_gemini_request("gemini-4-carbon", None, Some(ReasoningEffort::Low));
     let resp1 = adapter.query(&req).await.expect("turn 1 ok");
     let call_id_1 = match &resp1.items[0] {
         TurnItem::ToolCall { call_id, .. } => call_id.clone(),
@@ -508,7 +508,7 @@ async fn gemini_adapter_uses_header_auth_never_query_param_and_enforces_fail_clo
     for http_req in &captured {
         assert_eq!(
             http_req.url,
-            "http://127.0.0.1:8787/v1beta/models/gemini-2.5-pro:generateContent"
+            "http://127.0.0.1:8787/v1beta/models/gemini-4-carbon:generateContent"
         );
         assert!(!http_req.url.contains("?key="));
         assert!(!http_req.url.contains("synthetic-gemini-key-12345"));
@@ -529,7 +529,7 @@ async fn gemini_adapter_uses_header_auth_never_query_param_and_enforces_fail_clo
     .unwrap();
     let err = restricted
         .query(&sample_gemini_request(
-            "gemini-2.5-pro",
+            "gemini-4-carbon",
             None,
             Some(ReasoningEffort::High),
         ))

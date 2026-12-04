@@ -560,8 +560,8 @@ fn model_version_matches(expected: &str, returned: &str, strict: bool) -> bool {
     if strict {
         return false;
     }
-    // Permit official numeric snapshot suffixes (e.g. `gemini-2.5-pro-001` for `gemini-2.5-pro`),
-    // while rejecting cross-family/tier substitutions like `gemini-2.5-flash` or `gemini-2.5-pro-lite`.
+    // Permit official numeric snapshot suffixes (e.g. `gemini-4-carbon-001` for `gemini-4-carbon`),
+    // while rejecting cross-family/tier substitutions like `gemini-4-hydrogen` or `gemini-4-carbon-lite`.
     if let Some(rest) = returned.strip_prefix(expected)
         && let Some(suffix) = rest.strip_prefix('-')
     {

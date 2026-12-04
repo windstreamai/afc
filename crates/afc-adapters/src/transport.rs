@@ -496,18 +496,18 @@ mod tests {
         assert!(
             policy
                 .validate(
-                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent"
+                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-carbon:generateContent"
                 )
                 .is_ok()
         );
         assert!(
             policy
-                .validate("http://127.0.0.1:8787/v1beta/models/gemini-2.5-pro:generateContent")
+                .validate("http://127.0.0.1:8787/v1beta/models/gemini-4-carbon:generateContent")
                 .is_ok()
         );
         assert!(
             policy
-                .validate("http://[::1]:8787/v1beta/models/gemini-2.5-pro:generateContent")
+                .validate("http://[::1]:8787/v1beta/models/gemini-4-carbon:generateContent")
                 .is_ok()
         );
 
@@ -515,39 +515,39 @@ mod tests {
         assert!(
             policy
                 .validate(
-                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=secret"
+                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-carbon:generateContent?key=secret"
                 )
                 .is_err()
         );
         assert!(
             policy
                 .validate(
-                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent#frag"
+                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-carbon:generateContent#frag"
                 )
                 .is_err()
         );
         assert!(
             policy
                 .validate(
-                    "https://user:pass@generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent"
+                    "https://user:pass@generativelanguage.googleapis.com/v1beta/models/gemini-4-carbon:generateContent"
                 )
                 .is_err()
         );
         assert!(
             policy
                 .validate(
-                    "http://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent"
+                    "http://generativelanguage.googleapis.com/v1beta/models/gemini-4-carbon:generateContent"
                 )
                 .is_err()
         );
         assert!(
             policy
-                .validate("https://generativelanguage.googleapis.com/v1/models/gemini-2.5-pro")
+                .validate("https://generativelanguage.googleapis.com/v1/models/gemini-4-carbon")
                 .is_err()
         );
         assert!(
             policy
-                .validate("https://evil.example.com/v1beta/models/gemini-2.5-pro:generateContent")
+                .validate("https://evil.example.com/v1beta/models/gemini-4-carbon:generateContent")
                 .is_err()
         );
     }

@@ -202,7 +202,7 @@ impl HttpTransport for MockHttpTransport {
 fn openai_wire_encode_preserves_three_channels_strict_tools_effort_and_opaque_reasoning() {
     let charter_text = sample_charter().render_canonical();
     let mut req = sample_request(
-        "gpt-5-codex",
+        "gpt-6-astra",
         Some(charter_text.clone()),
         Some(ReasoningEffort::High),
     );
@@ -227,7 +227,7 @@ fn openai_wire_encode_preserves_three_channels_strict_tools_effort_and_opaque_re
     let encoded =
         encode_responses_request(&req, &OpenAiWireOptions::default()).expect("encode succeeds");
 
-    assert_eq!(encoded["model"], "gpt-5-codex");
+    assert_eq!(encoded["model"], "gpt-6-astra");
     assert_eq!(encoded["instructions"], charter_text);
     assert_eq!(encoded["tool_choice"], "required");
     assert_eq!(encoded["parallel_tool_calls"], false);
@@ -269,7 +269,7 @@ fn openai_wire_encode_preserves_three_channels_strict_tools_effort_and_opaque_re
 fn openai_wire_decode_roundtrips_opaque_reasoning_and_fails_closed() {
     let raw = json!({
         "id": "resp_001",
-        "model": "gpt-5-codex",
+        "model": "gpt-6-astra",
         "status": "completed",
         "output": [
             {
@@ -300,8 +300,8 @@ fn openai_wire_decode_roundtrips_opaque_reasoning_and_fails_closed() {
         }
     });
 
-    let decoded = decode_responses_response(&raw, "gpt-5-codex").expect("valid response");
-    assert_eq!(decoded.model, "gpt-5-codex");
+    let decoded = decode_responses_response(&raw, "gpt-6-astra").expect("valid response");
+    assert_eq!(decoded.model, "gpt-6-astra");
     assert_eq!(decoded.request_id.as_deref(), Some("resp_001"));
     assert_eq!(decoded.provider.as_deref(), Some(OPENAI_PROVIDER_ID));
     assert_eq!(decoded.usage.as_ref().unwrap().reasoning_tokens, Some(15));
@@ -342,7 +342,7 @@ fn openai_wire_decode_roundtrips_opaque_reasoning_and_fails_closed() {
     let mut incomplete = raw.clone();
     incomplete["status"] = json!("incomplete");
     incomplete["incomplete_details"] = json!({ "reason": "max_output_tokens" });
-    let err = decode_responses_response(&incomplete, "gpt-5-codex").expect_err("incomplete");
+    let err = decode_responses_response(&incomplete, "gpt-6-astra").expect_err("incomplete");
     assert!(matches!(
         err,
         AfcError::IncompleteResponse {
@@ -354,7 +354,7 @@ fn openai_wire_decode_roundtrips_opaque_reasoning_and_fails_closed() {
     // Fail-closed: unknown tool outside bounded code space
     let bad_tool = json!({
         "id": "resp_002",
-        "model": "gpt-5-codex",
+        "model": "gpt-6-astra",
         "status": "completed",
         "output": [{
             "type": "function_call",
@@ -364,14 +364,14 @@ fn openai_wire_decode_roundtrips_opaque_reasoning_and_fails_closed() {
         }]
     });
     assert!(matches!(
-        decode_responses_response(&bad_tool, "gpt-5-codex"),
+        decode_responses_response(&bad_tool, "gpt-6-astra"),
         Err(AfcError::InvalidProtocol(_))
     ));
 
     // Fail-closed: extra unknown argument key on exec
     let bad_args = json!({
         "id": "resp_003",
-        "model": "gpt-5-codex",
+        "model": "gpt-6-astra",
         "status": "completed",
         "output": [{
             "type": "function_call",
@@ -381,7 +381,7 @@ fn openai_wire_decode_roundtrips_opaque_reasoning_and_fails_closed() {
         }]
     });
     assert!(matches!(
-        decode_responses_response(&bad_args, "gpt-5-codex"),
+        decode_responses_response(&bad_args, "gpt-6-astra"),
         Err(AfcError::InvalidProtocol(_))
     ));
 }
@@ -390,7 +390,7 @@ fn openai_wire_decode_roundtrips_opaque_reasoning_and_fails_closed() {
 async fn openai_adapter_offline_http_roundtrip_and_effort_fail_closed() {
     let raw_resp = json!({
         "id": "resp_live_sim",
-        "model": "gpt-5-codex",
+        "model": "gpt-6-astra",
         "status": "completed",
         "output": [{
             "type": "function_call",
@@ -408,9 +408,9 @@ async fn openai_adapter_offline_http_roundtrip_and_effort_fail_closed() {
 
     let adapter =
         OpenAiResponsesAdapter::with_transport(config, transport.clone()).expect("valid config");
-    let req = sample_request("gpt-5-codex", None, Some(ReasoningEffort::Low));
+    let req = sample_request("gpt-6-astra", None, Some(ReasoningEffort::Low));
     let resp = adapter.query(&req).await.expect("offline roundtrip ok");
-    assert_eq!(resp.model, "gpt-5-codex");
+    assert_eq!(resp.model, "gpt-6-astra");
 
     let captured = transport.captured();
     assert_eq!(captured.len(), 1);

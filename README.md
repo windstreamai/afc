@@ -80,7 +80,7 @@ Set optional defaults once (or pass `--provider` and `--model` explicitly on eve
 
 ```bash
 export AFC_PROVIDER=openai
-export AFC_MODEL=gpt-5.2
+export AFC_MODEL=gpt-6.1-sol
 export OPENAI_API_KEY="sk-..."
 
 afc run --yes -q -C ./my-repo \
@@ -103,7 +103,7 @@ Have a model from a different provider review a branch diff before merge:
 
 ```bash
 afc run \
-  --provider gemini --model gemini-2.5-pro \
+  --provider gemini --model gemini-4-carbon \
   --effort medium --retries 2 \
   -C /path/to/pr-worktree \
   --output-dir /tmp/afc-reviews \
@@ -118,8 +118,8 @@ Audit every proposed shell command with an independent model from another provid
 
 ```bash
 afc run \
-  --provider openai --model gpt-5.2 \
-  --reviewer-provider gemini --reviewer-model gemini-2.5-pro \
+  --provider openai --model gpt-6-astra \
+  --reviewer-provider gemini --reviewer-model gemini-4-neon \
   --reviewer-effort low \
   --retries 2 \
   -C ./my-repo \
@@ -142,7 +142,7 @@ Emit pure redacted JSON on `stdout` (silencing `stderr` progress) and save durab
 
 ```bash
 afc run \
-  --provider anthropic --model claude-sonnet-4-5 \
+  --provider anthropic --model claude-sonnet-5-5 \
   --effort medium --retries 2 \
   --output-dir .afc-runs --yes --json \
   "Add --version flag tests and verify with cargo test" \
@@ -163,12 +163,12 @@ Keep model API keys, charter authority, approval prompts, and logs strictly on y
 
 ```bash
 # Docker container
-afc run --provider openai --model gpt-5.2 \
+afc run --provider openai --model gpt-6-astra \
   --exec-cmd "docker exec -i devbox /bin/bash -c" \
   "Fix the failing unit test and run cargo test"
 
 # Bubblewrap or sandbox CLI that preserves argv boundaries
-afc run --provider gemini --model gemini-2.5-pro \
+afc run --provider gemini --model gemini-4-carbon \
   --exec-cmd "bwrap --ro-bind /usr /usr --bind . /work --chdir /work /bin/bash -c" \
   "Run the integration suite and report failures"
 ```
@@ -180,7 +180,7 @@ For headless controllers talking to a remote execution service speaking `afc.exe
 ```bash
 export AFC_EXEC_TOKEN="sandbox-session-token"
 
-afc run --provider openai --model gpt-5.2 --yes -q \
+afc run --provider openai --model gpt-6.1-sol --yes -q \
   --exec-endpoint "https://sandbox.example.com/v1/exec" \
   --exec-teardown-endpoint "https://sandbox.example.com/v1/sessions/s1/teardown" \
   "Run the test suite and fix regressions"

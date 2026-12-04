@@ -52,7 +52,7 @@ fn cli_run_help_documents_flags_and_has_no_api_key_flag() {
             "--provider",
             "openai",
             "--model",
-            "gpt-5-codex",
+            "gpt-6-astra",
             "--api-key",
             "sk-should-fail",
             "list files",
@@ -73,7 +73,7 @@ fn cli_run_missing_api_keys_fail_closed_without_network() {
             "--provider",
             "openai",
             "--model",
-            "gpt-5-codex",
+            "gpt-6-astra",
             "list files",
         ])
         .output()
@@ -94,7 +94,7 @@ fn cli_run_missing_api_keys_fail_closed_without_network() {
             "--provider",
             "gemini",
             "--model",
-            "gemini-2.5-pro",
+            "gemini-4-carbon",
             "list files",
         ])
         .output()
@@ -115,7 +115,7 @@ fn cli_run_missing_api_keys_fail_closed_without_network() {
             "--provider",
             "openai",
             "--model",
-            "gpt-5-codex",
+            "gpt-6-astra",
             "--timeout-secs",
             "--max-exec-timeout-secs",
             "0",
@@ -133,7 +133,7 @@ fn cli_run_missing_api_keys_fail_closed_without_network() {
             "--provider",
             "openai",
             "--model",
-            "gpt-5-codex",
+            "gpt-6-astra",
             "--keychain-service",
             "   ",
             "list files",
@@ -183,7 +183,7 @@ fn cli_run_rejects_invalid_provider_endpoint_and_model_offline() {
             "--provider",
             "openai",
             "--model",
-            "gpt-5-codex",
+            "gpt-6-astra",
             "--endpoint",
             "https://evil.example.com/v1/responses",
             "task",
@@ -205,9 +205,9 @@ fn cli_run_rejects_invalid_provider_endpoint_and_model_offline() {
             "--provider",
             "gemini",
             "--model",
-            "gemini-2.5-pro",
+            "gemini-4-carbon",
             "--endpoint",
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=leak",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-carbon:generateContent?key=leak",
             "task",
         ])
         .output()
@@ -227,9 +227,9 @@ fn cli_run_rejects_invalid_provider_endpoint_and_model_offline() {
             "--provider",
             "gemini",
             "--model",
-            "gemini-2.5-pro",
+            "gemini-4-carbon",
             "--endpoint",
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent",
             "task",
         ])
         .output()
@@ -281,7 +281,7 @@ fn cli_run_rejects_disallowed_model_in_charter_before_network() {
             "--provider",
             "gemini",
             "--model",
-            "gemini-2.5-pro",
+            "gemini-4-carbon",
             "--charter",
             charter_path.to_str().unwrap(),
             "task",

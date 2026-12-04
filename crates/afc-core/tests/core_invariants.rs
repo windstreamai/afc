@@ -845,7 +845,7 @@ fn redactor_scrubs_active_secrets_and_patterns_while_preserving_non_secrets() {
         "sk-proj-1234567890abcdef1234567890\n",
         "AKIAIOSFODNN7EXAMPLE\n",
         "echo my-super-secret-value-999 and short-secret\n",
-        "PATH=/usr/bin:/bin RUST_LOG=info model=\"gpt-5\"\n"
+        "PATH=/usr/bin:/bin RUST_LOG=info model=\"gpt-6-astra\"\n"
     );
 
     let out = redactor.redact(input);
@@ -863,7 +863,7 @@ fn redactor_scrubs_active_secrets_and_patterns_while_preserving_non_secrets() {
     // Non-secrets preserved cleanly.
     assert!(out.contains("PATH=/usr/bin:/bin"));
     assert!(out.contains("RUST_LOG=info"));
-    assert!(out.contains("model=\"gpt-5\""));
+    assert!(out.contains("model=\"gpt-6-astra\""));
     assert!(out.contains("https://alice:[REDACTED]@db.example.com/app"));
     assert!(out.contains(REDACTED_PLACEHOLDER));
 }
