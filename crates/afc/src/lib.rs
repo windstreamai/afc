@@ -21,11 +21,13 @@ pub use afc_charter as charter;
 pub use afc_core as core;
 
 pub use afc_adapters::{
-    DEFAULT_GEMINI_BASE_ENDPOINT, EndpointPolicy, FixtureAdapter, FixtureTurn, GEMINI_PROVIDER_ID,
-    GatewayAdapter, GatewayConfig, GeminiConfig, GeminiGenerateContentAdapter, GeminiWireOptions,
-    HandlerTransport, OpenAiConfig, OpenAiResponsesAdapter, RetryModelClient, RetryPolicy,
-    SessionIdPolicy, TurnHandler, TurnHandlerConfig, build_gemini_endpoint, decode_gemini_response,
-    encode_gemini_request, validate_gemini_model_name,
+    DEFAULT_EXEC_HTTP_GRACE, DEFAULT_GEMINI_BASE_ENDPOINT, EXEC_CONTRACT_VERSION, EndpointPolicy,
+    ExecGateway, ExecGatewayConfig, ExecGatewayRequest, ExecGatewayResponse, ExecTeardownResponse,
+    FixtureAdapter, FixtureTurn, GEMINI_PROVIDER_ID, GatewayAdapter, GatewayConfig, GeminiConfig,
+    GeminiGenerateContentAdapter, GeminiWireOptions, HandlerTransport, OpenAiConfig,
+    OpenAiResponsesAdapter, RetryModelClient, RetryPolicy, SessionIdPolicy, TurnHandler,
+    TurnHandlerConfig, build_gemini_endpoint, decode_gemini_response, encode_gemini_request,
+    validate_gemini_model_name,
 };
 pub use afc_adapters::{
     ModelCommandReviewer, ModelReviewerConfig, ReviewerProvider, decode_review_verdict,
@@ -38,11 +40,12 @@ pub use afc_charter::{
 pub use afc_core::{
     AdvisoryReview, AdvisoryReviewer, AdvisoryVerdict, AfcError, AfcResult, AgentEffects,
     AgentEvent, AgentOptions, AlwaysApprove, AlwaysDeny, ApprovalGate, CharterReceiptRef,
-    CodeToolCall, CollectingEventSink, CommandExecutor, EventSink, FinishPayload, JsonRunStore,
-    MemoryRunStore, ModelClient, NoopEventSink, Observation, PromptApprovalGate, PromptChannels,
-    ReasoningEffort, RunControl, RunState, RunStatus, RunStore, SecretRedactor, ShellExecutor,
-    ShellExecutorConfig, StopReason, TokenUsage, TurnItem, TurnReceipt, TurnRequest, TurnResponse,
-    async_trait, code_space_protocol_prompt, run_code_agent,
+    CodeToolCall, CollectingEventSink, CommandExecutor, DEFAULT_TEARDOWN_TIMEOUT, EventSink,
+    FinishPayload, JsonRunStore, MemoryRunStore, ModelClient, NoopEventSink, Observation,
+    PromptApprovalGate, PromptChannels, ReasoningEffort, RunControl, RunState, RunStatus, RunStore,
+    SecretRedactor, ShellExecutor, ShellExecutorConfig, StopReason, TokenUsage, TurnItem,
+    TurnReceipt, TurnRequest, TurnResponse, WrapperExecutor, WrapperExecutorConfig, async_trait,
+    code_space_protocol_prompt, run_code_agent, split_shell_words, teardown_executor,
 };
 
 /// Bridges an [`afc_charter::CommandReviewer`] onto [`afc_core::AdvisoryReviewer`].

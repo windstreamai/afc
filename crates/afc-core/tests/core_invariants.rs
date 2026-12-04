@@ -1577,3 +1577,151 @@ async fn nul_rejection_is_recoverable_and_meter_accumulates() {
         |item| matches!(item, TurnItem::ToolResult { output, .. } if output["meter"]["step"] == 2)
     ));
 }
+
+#[tokio::test]
+async fn teardown_invoked_on_all_exit_paths_and_bounded_on_hang() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingTeardownExecutor {
+        teardowns: Arc<AtomicUsize>,
+        hang: bool,
+    }
+
+    #[async_trait]
+    impl CommandExecutor for CountingTeardownExecutor {
+        async fn execute(&self, command: &str) -> AfcResult<Observation> {
+            Ok(Observation {
+                output: format!("ran: {command}"),
+                exit_code: 0,
+                timed_out: false,
+            })
+        }
+
+        async fn teardown(&self) -> AfcResult<()> {
+            self.teardowns.fetch_add(1, Ordering::SeqCst);
+            if self.hang {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+            Ok(())
+        }
+    }
+
+    // 1. Normal completion (`finish`).
+    let count = Arc::new(AtomicUsize::new(0));
+    let effects = AgentEffects {
+        model: Arc::new(ScriptedModel::new(vec![Ok(ok_response(
+            "model-a",
+            vec![TurnItem::ToolCall {
+                call_id: "call_fin".into(),
+                tool: CodeToolCall::Finish(FinishPayload {
+                    summary: "done".into(),
+                    verification: "verified".into(),
+                    changed_files: vec![],
+                }),
+            }],
+        ))])),
+        executor: Arc::new(CountingTeardownExecutor {
+            teardowns: count.clone(),
+            hang: false,
+        }),
+        approval: Arc::new(AlwaysApprove),
+        reviewer: None,
+        store: Arc::new(MemoryRunStore::new()),
+        events: None,
+    };
+    let state = run_code_agent(
+        AgentOptions::new("finish", "/tmp", "model-a", default_channels()),
+        &effects,
+    )
+    .await
+    .unwrap();
+    assert_eq!(state.status, RunStatus::Completed);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+
+    // 2. Approval denial.
+    let count = Arc::new(AtomicUsize::new(0));
+    let effects = AgentEffects {
+        model: Arc::new(ScriptedModel::new(vec![Ok(ok_response(
+            "model-a",
+            vec![TurnItem::ToolCall {
+                call_id: "call_deny".into(),
+                tool: CodeToolCall::Exec {
+                    command: "echo hi".into(),
+                    timeout_secs: None,
+                },
+            }],
+        ))])),
+        executor: Arc::new(CountingTeardownExecutor {
+            teardowns: count.clone(),
+            hang: false,
+        }),
+        approval: Arc::new(AlwaysDeny),
+        reviewer: None,
+        store: Arc::new(MemoryRunStore::new()),
+        events: None,
+    };
+    let state = run_code_agent(
+        AgentOptions::new("deny", "/tmp", "model-a", default_channels()),
+        &effects,
+    )
+    .await
+    .unwrap();
+    assert_eq!(state.status, RunStatus::Denied);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+
+    // 3. Model error.
+    let count = Arc::new(AtomicUsize::new(0));
+    let effects = AgentEffects {
+        model: Arc::new(ScriptedModel::new(vec![Err(AfcError::Transport {
+            retryable: false,
+            message: "boom".into(),
+        })])),
+        executor: Arc::new(CountingTeardownExecutor {
+            teardowns: count.clone(),
+            hang: false,
+        }),
+        approval: Arc::new(AlwaysApprove),
+        reviewer: None,
+        store: Arc::new(MemoryRunStore::new()),
+        events: None,
+    };
+    let err = run_code_agent(
+        AgentOptions::new("err", "/tmp", "model-a", default_channels()),
+        &effects,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, AfcError::Transport { .. }));
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+
+    // 4. Cooperative cancellation + bounded timeout on hanging teardown.
+    let count = Arc::new(AtomicUsize::new(0));
+    let control = RunControl::new();
+    control.cancel();
+    let effects = AgentEffects {
+        model: Arc::new(ScriptedModel::new(vec![])),
+        executor: Arc::new(CountingTeardownExecutor {
+            teardowns: count.clone(),
+            hang: true,
+        }),
+        approval: Arc::new(AlwaysApprove),
+        reviewer: None,
+        store: Arc::new(MemoryRunStore::new()),
+        events: None,
+    };
+    let start = std::time::Instant::now();
+    let state = run_code_agent(
+        AgentOptions::new("cancel", "/tmp", "model-a", default_channels())
+            .with_control(control)
+            .with_teardown_timeout(Duration::from_millis(50)),
+        &effects,
+    )
+    .await
+    .unwrap();
+    assert_eq!(state.status, RunStatus::Cancelled);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "hanging teardown must be bounded by teardown_timeout"
+    );
+}

@@ -1,6 +1,6 @@
 # RFC 0002: Execution Boundaries & Sandbox-Agnostic Delegation
 
-- **Status**: Proposed (v0.3.0 target)
+- **Status**: Implemented (`v0.4.0`)
 - **License**: Apache-2.0
 - **Related**: [RFC 0001: AFC v0.1.0 Architecture](0001-v0.1.0-architecture.md), Issue #11
 

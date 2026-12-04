@@ -157,6 +157,35 @@ afc inspect .afc-runs/<run_id>.json -q
 afc inspect .afc-runs/<run_id>.json --json
 ```
 
+### 5. Delegate `exec` into a container or remote sandbox (keys stay on host)
+
+Keep model API keys, charter authority, approval prompts, and logs strictly on your host while running every approved command inside an external sandbox via `--exec-cmd` (`WrapperExecutor`, argv-split with zero host shell evaluation):
+
+```bash
+# Docker container
+afc run --provider openai --model gpt-5.2 \
+  --exec-cmd "docker exec -i devbox /bin/bash -c" \
+  "Fix the failing unit test and run cargo test"
+
+# Remote machine over SSH (or a sandbox CLI such as hourglass exec)
+afc run --provider gemini --model gemini-2.5-pro \
+  --exec-cmd "ssh devbox -- /bin/bash -c" \
+  "Run the integration suite and report failures"
+```
+
+For headless controllers talking to a remote execution service speaking `afc.exec.v1` (such as a sandbox router bridge), pass `--exec-endpoint` (with optional `--exec-teardown-endpoint` and header-only `AFC_EXEC_TOKEN`):
+
+```bash
+export AFC_EXEC_TOKEN="sandbox-session-token"
+
+afc run --provider openai --model gpt-5.2 --yes -q \
+  --exec-endpoint "https://sandbox.example.com/v1/exec" \
+  --exec-teardown-endpoint "https://sandbox.example.com/v1/sessions/s1/teardown" \
+  "Run the test suite and fix regressions"
+```
+
+`afc` invokes `CommandExecutor::teardown()` under a bounded timeout on every exit path—normal `finish`, step limit, approval denial, errors, and `SIGINT`/`SIGTERM`.
+
 ---
 
 ## Providers & Credentials
@@ -185,7 +214,7 @@ Use `--keychain-service <SERVICE>` to read from a different Keychain service, or
 
 ## Security & Execution Boundaries
 
-- **Honest non-sandbox boundary**: `ShellExecutor` scopes `cwd`, allowlists environment variables, redacts active secrets, enforces timeouts, and enforces approval/review hooks—it is **not** an OS or container sandbox. Run `afc` inside a container, microVM, or sandboxed `CommandExecutor` for untrusted code. See [RFC 0002: Execution Boundaries & Sandbox-Agnostic Delegation](context/rfcs/0002-execution-boundaries.md).
+- **Honest non-sandbox boundary & sandbox delegation**: `ShellExecutor` scopes `cwd`, allowlists environment variables, redacts active secrets, enforces timeouts, and enforces approval/review hooks—it is **not** an OS or container sandbox. For real isolation, run `afc` inside a container/microVM, delegate commands via `--exec-cmd` (`WrapperExecutor`, argv-only with zero host shell evaluation), or target a remote `afc.exec.v1` service via `--exec-endpoint` (`ExecGateway`) with automatic `teardown()` on exit and `SIGINT`/`SIGTERM`. See [RFC 0002: Execution Boundaries & Sandbox-Agnostic Delegation](context/rfcs/0002-execution-boundaries.md).
 - **Fail-closed approval by default**: `afc run` uses `PromptApprovalGate::stdio()` (`[Y/n/a]`) before every `exec` command: Enter/`y`/`yes` approves one command, `a`/`all`/`always` approves remaining commands in the current run, and `n`/`no`, unexpected input, EOF, or non-TTY stdin declines immediately without hanging. Pass `--yes` only when you explicitly want non-interactive auto-approval.
 - **Fail-closed models, effort, and endpoints**: No silent provider fallback or model substitution. `--effort <low|medium|high>` (default `medium`; `--no-effort` to omit) fails closed with `AfcError::UnsupportedReasoningEffort` if unsupported. `--endpoint` and `--reviewer-endpoint` are strictly validated by provider `EndpointPolicy`.
 - **Transport-only retries**: `--retries <N>` (default `0`) retries only transient model-query transport errors with bounded exponential backoff (`1s`–`30s`). Tool calls and `exec` commands are never retried; auth, protocol, model, effort, and cancellation errors fail fast.
@@ -210,6 +239,9 @@ Use `--keychain-service <SERVICE>` to read from a different Keychain service, or
 | `--max-steps <N>` | `20` | Maximum agent turns before stopping |
 | `--max-output-tokens <N>` | unset | Optional per-turn output token limit |
 | `--max-exec-timeout-secs <SECONDS>` | `1800` | Operator ceiling for model-requested `exec.timeout_secs` (`>= 1`); omitted/null requests use the default 60-second command timeout |
+| `--exec-cmd <CMD>` | unset | Delegate `exec` to a sandbox CLI wrapper (argv-split, no extra host shell; conflicts with `--exec-endpoint`) |
+| `--exec-endpoint <URL>` | unset | Delegate `exec` to a remote `afc.exec.v1` HTTP endpoint (optional bearer token via `AFC_EXEC_TOKEN`; conflicts with `--exec-cmd`) |
+| `--exec-teardown-endpoint <URL>` | unset | Optional idempotent `POST` teardown endpoint invoked on exit or `SIGINT`/`SIGTERM` (requires `--exec-endpoint`) |
 | `--timeout-secs <SECONDS>` | `120` | Per-turn HTTP timeout (`>= 1`) |
 | `--retries <N>` | `0` | Retry attempts for retryable model transport errors only (`1s`–`30s` backoff) |
 | `--endpoint <URL>` | provider default | Endpoint override validated by provider `EndpointPolicy` |

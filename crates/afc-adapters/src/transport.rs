@@ -203,6 +203,34 @@ impl EndpointPolicy {
         }
     }
 
+    /// Builds a fail-closed policy permitting loopback (`http` or `https`) or `https`
+    /// requests to the exact host(s) of the operator-supplied endpoint URLs.
+    ///
+    /// Rejects malformed URLs, embedded credentials, query parameters, fragments, and
+    /// non-HTTPS remote endpoints up front.
+    pub fn explicit_https_or_localhost<'a, I>(endpoints: I) -> Result<Self, TransportError>
+    where
+        I: IntoIterator<Item = &'a str>,
+    {
+        let mut policy = Self::localhost_only();
+        for raw in endpoints {
+            let parsed = Url::parse(raw.trim())
+                .map_err(|err| TransportError::InvalidEndpoint(format!("malformed URL: {err}")))?;
+            let host = parsed
+                .host_str()
+                .ok_or_else(|| {
+                    TransportError::InvalidEndpoint("endpoint URL is missing a host".to_string())
+                })?
+                .to_ascii_lowercase();
+            let is_local = is_loopback_host(&host);
+            if !is_local && parsed.scheme() == "https" && !policy.allowed_hosts.contains(&host) {
+                policy.allowed_hosts.push(host);
+            }
+            policy.validate(raw)?;
+        }
+        Ok(policy)
+    }
+
     pub fn with_localhost(mut self, allow: bool) -> Self {
         self.allow_localhost = allow;
         self.allow_localhost_http = allow;

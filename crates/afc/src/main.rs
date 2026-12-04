@@ -9,11 +9,13 @@ use std::time::Duration;
 
 use afc::{
     AlwaysApprove, ApprovalGate, CharterAuthorityMode, CharterReceiptRef, CharterSpec,
-    CodeSpaceRunner, EventSink, FixtureAdapter, FixtureTurn, GeminiConfig,
+    CodeSpaceRunner, CommandExecutor, DEFAULT_TEARDOWN_TIMEOUT, EndpointPolicy, EventSink,
+    ExecGateway, ExecGatewayConfig, FixtureAdapter, FixtureTurn, GeminiConfig,
     GeminiGenerateContentAdapter, JsonRunStore, ModelClient, ModelCommandReviewer,
     ModelReviewerConfig, NoopEventSink, OpenAiConfig, OpenAiResponsesAdapter, PromptApprovalGate,
-    ReasoningEffort, RetryModelClient, RetryPolicy, ReviewerProvider, RunState, SecretRedactor,
-    TurnItem, validate_gemini_model_name,
+    ReasoningEffort, RetryModelClient, RetryPolicy, ReviewerProvider, RunControl, RunState,
+    SecretRedactor, ShellExecutor, ShellExecutorConfig, TurnItem, WrapperExecutor,
+    WrapperExecutorConfig, split_shell_words, teardown_executor, validate_gemini_model_name,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use credentials::{
@@ -122,6 +124,17 @@ enum Commands {
         /// Operator ceiling for model-requested exec timeouts in seconds (>= 1).
         #[arg(long, default_value_t = 1800, value_parser = clap::value_parser!(u64).range(1..))]
         max_exec_timeout_secs: u64,
+        /// Delegate each approved command to a sandbox CLI wrapper (argv-split, no extra host shell),
+        /// e.g. `"docker exec -i devbox /bin/bash -c"`.
+        #[arg(long, conflicts_with = "exec_endpoint")]
+        exec_cmd: Option<String>,
+        /// Delegate each approved command to a remote `afc.exec.v1` HTTP endpoint
+        /// (reads optional bearer token from `AFC_EXEC_TOKEN`).
+        #[arg(long, conflicts_with = "exec_cmd")]
+        exec_endpoint: Option<String>,
+        /// Optional idempotent teardown endpoint (`POST`) invoked on exit or abort when using `--exec-endpoint`.
+        #[arg(long, requires = "exec_endpoint")]
+        exec_teardown_endpoint: Option<String>,
         /// Additional query attempts for retryable transport errors only (1s backoff, capped at 30s).
         #[arg(long, default_value_t = 0)]
         retries: u32,
@@ -230,6 +243,9 @@ async fn run_live(
     max_output_tokens: Option<u32>,
     timeout_secs: u64,
     max_exec_timeout_secs: u64,
+    exec_cmd: Option<String>,
+    exec_endpoint: Option<String>,
+    exec_teardown_endpoint: Option<String>,
     retries: u32,
     endpoint: Option<String>,
     reviewer_provider: Option<ProviderArg>,
@@ -380,12 +396,69 @@ async fn run_live(
         Arc::new(ProgressSink::stderr(&model, effort, redactor.clone()))
     };
 
+    let exec_token = std::env::var("AFC_EXEC_TOKEN")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    if let Some(token) = &exec_token {
+        redactor.register_secret(token.clone());
+    }
+
+    let max_exec_timeout = Duration::from_secs(max_exec_timeout_secs);
+    let executor: Arc<dyn CommandExecutor> = if let Some(cmd_str) = exec_cmd {
+        let argv = split_shell_words(&cmd_str)
+            .map_err(|err| format!("invalid --exec-cmd: {}", redactor.redact(&err.to_string())))?;
+        let wrapper = WrapperExecutor::new(
+            WrapperExecutorConfig::new(argv, &cwd)
+                .with_max_timeout(max_exec_timeout)
+                .with_redactor(redactor.clone()),
+        )
+        .map_err(|err| format!("invalid --exec-cmd: {}", redactor.redact(&err.to_string())))?;
+        Arc::new(wrapper)
+    } else if let Some(ep) = exec_endpoint {
+        let mut urls: Vec<&str> = vec![ep.as_str()];
+        if let Some(teardown_ep) = &exec_teardown_endpoint {
+            urls.push(teardown_ep.as_str());
+        }
+        let policy = EndpointPolicy::explicit_https_or_localhost(urls).map_err(|err| {
+            format!(
+                "invalid --exec-endpoint configuration: {}",
+                redactor.redact(&err.to_string())
+            )
+        })?;
+        let mut cfg = ExecGatewayConfig::new(ep, policy, cwd.to_string_lossy().into_owned())
+            .with_max_timeout(max_exec_timeout)
+            .with_redactor(redactor.clone());
+        if let Some(token) = exec_token {
+            cfg = cfg.with_bearer_token(token);
+        }
+        if let Some(teardown_ep) = exec_teardown_endpoint {
+            cfg = cfg.with_teardown_post(teardown_ep);
+        }
+        let gateway = ExecGateway::new(cfg).map_err(|err| {
+            format!(
+                "invalid --exec-endpoint configuration: {}",
+                redactor.redact(&err.to_string())
+            )
+        })?;
+        Arc::new(gateway)
+    } else {
+        Arc::new(ShellExecutor::new(
+            ShellExecutorConfig::new(&cwd)
+                .with_max_timeout(max_exec_timeout)
+                .with_redactor(redactor.clone()),
+        ))
+    };
+
+    let control = RunControl::new();
     let mut runner = CodeSpaceRunner::new(&cwd, &model, model_client, approval)
-        .with_max_exec_timeout(Duration::from_secs(max_exec_timeout_secs))
+        .with_executor(executor.clone())
+        .with_max_exec_timeout(max_exec_timeout)
         .with_charter(charter, CharterAuthorityMode::ClientBundled)
         .with_redactor(redactor.clone())
         .with_event_sink(event_sink)
-        .with_max_steps(max_steps);
+        .with_max_steps(max_steps)
+        .with_control(control.clone());
 
     if let Some(reviewer) = reviewer {
         runner = runner.with_reviewer(reviewer);
@@ -407,9 +480,15 @@ async fn run_live(
         None
     };
 
-    let state = runner
-        .run(task)
-        .await
+    let run_result = tokio::select! {
+        res = runner.run(task) => res,
+        sig = wait_for_termination_signal() => {
+            control.cancel();
+            let _ = teardown_executor(executor.as_ref(), DEFAULT_TEARDOWN_TIMEOUT).await;
+            return Err(format!("afc run cancelled by {sig}"));
+        }
+    };
+    let state = run_result
         .map_err(|err| format!("afc run failed: {}", redactor.redact(&err.to_string())))?;
 
     if json_output {
@@ -427,6 +506,40 @@ async fn run_live(
     }
 
     Ok(())
+}
+
+async fn wait_for_termination_signal() -> &'static str {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let sigterm = signal(SignalKind::terminate());
+        let sigint = signal(SignalKind::interrupt());
+        match (sigint, sigterm) {
+            (Ok(mut int_stream), Ok(mut term_stream)) => {
+                tokio::select! {
+                    _ = int_stream.recv() => "SIGINT",
+                    _ = term_stream.recv() => "SIGTERM",
+                }
+            }
+            (Ok(mut int_stream), Err(_)) => {
+                let _ = int_stream.recv().await;
+                "SIGINT"
+            }
+            (Err(_), Ok(mut term_stream)) => {
+                let _ = term_stream.recv().await;
+                "SIGTERM"
+            }
+            (Err(_), Err(_)) => {
+                let _ = tokio::signal::ctrl_c().await;
+                "SIGINT"
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        "SIGINT"
+    }
 }
 
 fn demo_charter() -> CharterSpec {
@@ -776,6 +889,9 @@ async fn main() -> ExitCode {
             max_output_tokens,
             timeout_secs,
             max_exec_timeout_secs,
+            exec_cmd,
+            exec_endpoint,
+            exec_teardown_endpoint,
             retries,
             endpoint,
             charter,
@@ -809,6 +925,9 @@ async fn main() -> ExitCode {
                 max_output_tokens,
                 timeout_secs,
                 max_exec_timeout_secs,
+                exec_cmd,
+                exec_endpoint,
+                exec_teardown_endpoint,
                 retries,
                 endpoint,
                 reviewer_provider,
@@ -924,5 +1043,88 @@ mod tests {
         assert_eq!(lines[0], "summary:  updated token=[REDACTED] second line");
         assert_eq!(lines[1], "verified: checked [REDACTED] ok");
         assert_eq!(lines[2], "files:    src/[REDACTED].rs");
+    }
+
+    #[test]
+    fn exec_delegation_cli_flags_and_conflicts() {
+        let with_cmd = Cli::try_parse_from([
+            "afc",
+            "run",
+            "--provider",
+            "openai",
+            "--model",
+            "test",
+            "--exec-cmd",
+            "docker exec -i devbox /bin/bash -c",
+            "task",
+        ])
+        .unwrap();
+        assert!(matches!(
+            with_cmd.command,
+            Commands::Run {
+                exec_cmd: Some(_),
+                exec_endpoint: None,
+                exec_teardown_endpoint: None,
+                ..
+            }
+        ));
+
+        let with_ep = Cli::try_parse_from([
+            "afc",
+            "run",
+            "--provider",
+            "openai",
+            "--model",
+            "test",
+            "--exec-endpoint",
+            "https://exec.example.test/v1/exec",
+            "--exec-teardown-endpoint",
+            "https://exec.example.test/v1/teardown",
+            "task",
+        ])
+        .unwrap();
+        assert!(matches!(
+            with_ep.command,
+            Commands::Run {
+                exec_cmd: None,
+                exec_endpoint: Some(_),
+                exec_teardown_endpoint: Some(_),
+                ..
+            }
+        ));
+
+        // --exec-cmd and --exec-endpoint conflict.
+        assert!(
+            Cli::try_parse_from([
+                "afc",
+                "run",
+                "--provider",
+                "openai",
+                "--model",
+                "test",
+                "--exec-cmd",
+                "docker exec -i devbox /bin/bash -c",
+                "--exec-endpoint",
+                "http://127.0.0.1:9000/exec",
+                "task",
+            ])
+            .is_err()
+        );
+
+        // --exec-teardown-endpoint requires --exec-endpoint.
+        assert!(
+            Cli::try_parse_from([
+                "afc",
+                "run",
+                "--provider",
+                "openai",
+                "--model",
+                "test",
+                "--exec-teardown-endpoint",
+                "http://127.0.0.1:9000/teardown",
+                "task",
+            ])
+            .is_err()
+        );
     }
 }
