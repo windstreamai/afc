@@ -190,6 +190,15 @@ afc run --provider openai --model gpt-6.1-sol --yes -q \
 
 ---
 
+## Cookbook
+
+Ready-to-run multi-model and operational recipes live in [`cookbook/`](cookbook/README.md):
+
+- [**The Chainsaw & The Lead**](cookbook/chainsaw-and-lead.md) — pair `gemini-4-neon` (aggressive simplifier), `claude-fable-5-2` (Lead Architect), and `gpt-6-astra` (builder) in a single `afc` pipeline.
+- [**Zero-Plaintext Credentials with Varlock**](cookbook/varlock-secrets.md) — pair [Varlock](https://varlock.dev/)’s AI-safe `.env.schema` with `afc --no-keychain` so keys never sit on disk or enter `exec`.
+
+---
+
 ## Providers & Credentials
 
 There is intentionally **no `--api-key` CLI flag**. Credentials resolve **env-first**, with an optional read-only macOS Keychain fallback (default service `afc`; disable in CI/scripts with `--no-keychain`). Resolved secrets are automatically registered with `SecretRedactor` before any prompt, command, log, or snapshot is emitted.
