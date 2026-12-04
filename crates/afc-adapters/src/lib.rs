@@ -14,6 +14,7 @@
 //! - [`handler`]: Framework-independent [`TurnHandler`] with [`Authenticator`],
 //!   [`CharterResolver`], [`ModelCompleter`], and [`UsageRecorder`] seams.
 
+pub mod exec_gateway;
 pub mod fixture;
 pub mod gateway;
 pub mod gemini;
@@ -22,6 +23,11 @@ pub mod openai;
 pub mod retry;
 pub mod reviewer;
 pub mod transport;
+
+pub use exec_gateway::{
+    DEFAULT_EXEC_HTTP_GRACE, EXEC_CONTRACT_VERSION, ExecGateway, ExecGatewayConfig,
+    ExecGatewayRequest, ExecGatewayResponse, ExecTeardownResponse,
+};
 
 pub use fixture::{FixtureAdapter, FixtureTurn};
 pub use gateway::{

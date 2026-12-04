@@ -21,11 +21,13 @@ pub use afc_charter as charter;
 pub use afc_core as core;
 
 pub use afc_adapters::{
-    DEFAULT_GEMINI_BASE_ENDPOINT, EndpointPolicy, FixtureAdapter, FixtureTurn, GEMINI_PROVIDER_ID,
-    GatewayAdapter, GatewayConfig, GeminiConfig, GeminiGenerateContentAdapter, GeminiWireOptions,
-    HandlerTransport, OpenAiConfig, OpenAiResponsesAdapter, RetryModelClient, RetryPolicy,
-    SessionIdPolicy, TurnHandler, TurnHandlerConfig, build_gemini_endpoint, decode_gemini_response,
-    encode_gemini_request, validate_gemini_model_name,
+    DEFAULT_EXEC_HTTP_GRACE, DEFAULT_GEMINI_BASE_ENDPOINT, EXEC_CONTRACT_VERSION, EndpointPolicy,
+    ExecGateway, ExecGatewayConfig, ExecGatewayRequest, ExecGatewayResponse, ExecTeardownResponse,
+    FixtureAdapter, FixtureTurn, GEMINI_PROVIDER_ID, GatewayAdapter, GatewayConfig, GeminiConfig,
+    GeminiGenerateContentAdapter, GeminiWireOptions, HandlerTransport, OpenAiConfig,
+    OpenAiResponsesAdapter, RetryModelClient, RetryPolicy, SessionIdPolicy, TurnHandler,
+    TurnHandlerConfig, build_gemini_endpoint, decode_gemini_response, encode_gemini_request,
+    validate_gemini_model_name,
 };
 pub use afc_adapters::{
     ModelCommandReviewer, ModelReviewerConfig, ReviewerProvider, decode_review_verdict,
@@ -38,11 +40,12 @@ pub use afc_charter::{
 pub use afc_core::{
     AdvisoryReview, AdvisoryReviewer, AdvisoryVerdict, AfcError, AfcResult, AgentEffects,
     AgentEvent, AgentOptions, AlwaysApprove, AlwaysDeny, ApprovalGate, CharterReceiptRef,
-    CodeToolCall, CollectingEventSink, CommandExecutor, EventSink, FinishPayload, JsonRunStore,
-    MemoryRunStore, ModelClient, NoopEventSink, Observation, PromptApprovalGate, PromptChannels,
-    ReasoningEffort, RunControl, RunState, RunStatus, RunStore, SecretRedactor, ShellExecutor,
-    ShellExecutorConfig, StopReason, TokenUsage, TurnItem, TurnReceipt, TurnRequest, TurnResponse,
-    async_trait, code_space_protocol_prompt, run_code_agent,
+    CodeToolCall, CollectingEventSink, CommandExecutor, DEFAULT_TEARDOWN_TIMEOUT, EventSink,
+    FinishPayload, JsonRunStore, MemoryRunStore, ModelClient, NoopEventSink, Observation,
+    PromptApprovalGate, PromptChannels, ReasoningEffort, RunControl, RunState, RunStatus, RunStore,
+    SecretRedactor, ShellExecutor, ShellExecutorConfig, StopReason, TokenUsage, TurnItem,
+    TurnReceipt, TurnRequest, TurnResponse, WrapperExecutor, WrapperExecutorConfig, async_trait,
+    code_space_protocol_prompt, run_code_agent, split_shell_words, teardown_executor,
 };
 
 /// Bridges an [`afc_charter::CommandReviewer`] onto [`afc_core::AdvisoryReviewer`].
@@ -254,7 +257,24 @@ impl CodeSpaceRunner {
 
     /// Composes the 3-channel prompt (charter, code protocol, and ancestor `AGENTS.md`),
     /// enforces charter model allowlists when configured, and executes [`run_code_agent`].
+    ///
+    /// If a custom executor was supplied and preflight fails before `run_code_agent` starts,
+    /// `executor.teardown()` is still invoked under a bounded timeout.
     pub async fn run(&self, task: impl Into<String>) -> AfcResult<RunState> {
+        let prepared = match self.prepare_run(task.into()) {
+            Ok(p) => p,
+            Err(err) => {
+                if let Some(exec) = &self.executor {
+                    let _ = teardown_executor(exec.as_ref(), DEFAULT_TEARDOWN_TIMEOUT).await;
+                }
+                return Err(err);
+            }
+        };
+        let (options, effects) = prepared;
+        run_code_agent(options, &effects).await
+    }
+
+    fn prepare_run(&self, task: String) -> AfcResult<(AgentOptions, AgentEffects)> {
         if let Some(charter) = &self.charter {
             charter
                 .validate()
@@ -356,7 +376,7 @@ impl CodeSpaceRunner {
             events: self.events.clone(),
         };
 
-        run_code_agent(options, &effects).await
+        Ok((options, effects))
     }
 }
 
@@ -441,5 +461,37 @@ mod tests {
             adapter.recorded_requests()[0].reasoning_effort,
             Some(ReasoningEffort::Medium)
         );
+    }
+
+    #[tokio::test]
+    async fn code_space_runner_tears_down_executor_on_preflight_error() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingExec(Arc<AtomicUsize>);
+        #[async_trait]
+        impl CommandExecutor for CountingExec {
+            async fn execute(&self, _command: &str) -> AfcResult<Observation> {
+                unreachable!("should not execute when charter denies model")
+            }
+            async fn teardown(&self) -> AfcResult<()> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let teardowns = Arc::new(AtomicUsize::new(0));
+        let runner = CodeSpaceRunner::new(
+            dir.path(),
+            "disallowed-model",
+            Arc::new(FixtureAdapter::new(vec![])),
+            Arc::new(AlwaysApprove),
+        )
+        .with_charter(test_charter(), CharterAuthorityMode::ClientBundled)
+        .with_executor(Arc::new(CountingExec(teardowns.clone())));
+
+        let err = runner.run("should fail preflight").await.unwrap_err();
+        assert!(matches!(err, AfcError::CharterDenied(_)));
+        assert_eq!(teardowns.load(Ordering::SeqCst), 1);
     }
 }

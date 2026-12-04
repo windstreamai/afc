@@ -27,14 +27,15 @@ pub use async_trait::async_trait;
 
 pub use agent::{
     AdvisoryReviewer, AgentEffects, AgentOptions, AlwaysApprove, AlwaysDeny, ApprovalGate,
-    CollectingEventSink, CommandExecutor, EventSink, ModelClient, NoopEventSink, RunControl,
-    run_code_agent,
+    CollectingEventSink, CommandExecutor, DEFAULT_TEARDOWN_TIMEOUT, EventSink, ModelClient,
+    NoopEventSink, RunControl, run_code_agent, teardown_executor,
 };
 pub use approval::PromptApprovalGate;
 pub use error::{AfcError, AfcResult};
 pub use exec::{
-    DEFAULT_ALLOWED_ENV_VARS, DEFAULT_EXEC_TIMEOUT, DEFAULT_MAX_EXEC_TIMEOUT, Observation,
-    ShellExecutor, ShellExecutorConfig, TIMEOUT_EXIT_CODE,
+    DEFAULT_ALLOWED_ENV_VARS, DEFAULT_EXEC_TIMEOUT, DEFAULT_MAX_EXEC_TIMEOUT,
+    DEFAULT_WRAPPER_EXTRA_ENV_VARS, Observation, ShellExecutor, ShellExecutorConfig,
+    TIMEOUT_EXIT_CODE, WrapperExecutor, WrapperExecutorConfig, split_shell_words,
 };
 pub use ir::{
     AssistantPhase, CharterReceiptRef, CodeToolCall, FinishPayload, PromptChannels,

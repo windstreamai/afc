@@ -3,7 +3,10 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// Default bounded timeout enforced when invoking [`CommandExecutor::teardown`].
+pub const DEFAULT_TEARDOWN_TIMEOUT: Duration = Duration::from_secs(15);
 
 use async_trait::async_trait;
 use serde_json::json;
@@ -135,6 +138,24 @@ pub trait CommandExecutor: Send + Sync {
         let _ = timeout_secs;
         self.execute(command).await
     }
+
+    /// Optional idempotent lifecycle cleanup hook invoked on every run exit path
+    /// (normal completion, step limit, approval denial, errors, and operator abort).
+    async fn teardown(&self) -> AfcResult<()> {
+        Ok(())
+    }
+}
+
+/// Invokes [`CommandExecutor::teardown`] under a strict wall-clock ceiling so cleanup
+/// can never hang indefinitely on an unresponsive remote sandbox.
+pub async fn teardown_executor(executor: &dyn CommandExecutor, timeout: Duration) -> AfcResult<()> {
+    match tokio::time::timeout(timeout, executor.teardown()).await {
+        Ok(result) => result,
+        Err(_elapsed) => Err(AfcError::Execution(format!(
+            "executor teardown timed out after {}ms",
+            timeout.as_millis()
+        ))),
+    }
 }
 
 /// Explicit execution authority gate.
@@ -230,6 +251,8 @@ pub struct AgentOptions {
     pub metadata: BTreeMap<String, String>,
     pub run_id: Option<String>,
     pub control: Option<RunControl>,
+    /// Bounded timeout applied to [`CommandExecutor::teardown`] on exit.
+    pub teardown_timeout: Duration,
 }
 
 impl AgentOptions {
@@ -252,6 +275,7 @@ impl AgentOptions {
             metadata: BTreeMap::new(),
             run_id: None,
             control: None,
+            teardown_timeout: DEFAULT_TEARDOWN_TIMEOUT,
         }
     }
 
@@ -284,6 +308,11 @@ impl AgentOptions {
         self.control = Some(control);
         self
     }
+
+    pub fn with_teardown_timeout(mut self, timeout: Duration) -> Self {
+        self.teardown_timeout = timeout;
+        self
+    }
 }
 
 /// Injectable effect handles required by [`run_code_agent`].
@@ -309,7 +338,25 @@ pub struct AgentEffects {
 ///   for any unexecuted calls in a batch.
 /// - Handles `CodeToolCall::Finish` without spawning a shell or invoking `CommandExecutor`.
 /// - Treats `AdvisoryReviewer` strictly as advisory — `ApprovalGate` always owns execution authority.
+/// - Invokes [`CommandExecutor::teardown`] under a bounded timeout on every exit path.
 pub async fn run_code_agent(options: AgentOptions, effects: &AgentEffects) -> AfcResult<RunState> {
+    let teardown_timeout = options.teardown_timeout;
+    let result = run_code_agent_inner(options, effects).await;
+    let teardown_result = teardown_executor(effects.executor.as_ref(), teardown_timeout).await;
+    match (result, teardown_result) {
+        (Ok(state), Ok(())) => Ok(state),
+        (Ok(state), Err(teardown_err)) => Err(AfcError::Execution(format!(
+            "run finished with status {:?}, but executor teardown failed: {teardown_err}",
+            state.status
+        ))),
+        (Err(primary_err), _) => Err(primary_err),
+    }
+}
+
+async fn run_code_agent_inner(
+    options: AgentOptions,
+    effects: &AgentEffects,
+) -> AfcResult<RunState> {
     let run_started = Instant::now();
     if options.max_steps == 0 {
         return Err(AfcError::InvalidProtocol(

@@ -24,6 +24,9 @@ fn cli_run_help_documents_flags_and_has_no_api_key_flag() {
         "--retries",
         "--timeout-secs",
         "--max-exec-timeout-secs",
+        "--exec-cmd",
+        "--exec-endpoint",
+        "--exec-teardown-endpoint",
         "--endpoint",
         "--charter",
         "--output-dir",
@@ -720,4 +723,316 @@ fn cli_run_env_invalid_or_missing_fails_closed() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("--model must be a non-empty"));
+}
+
+type CapturedRequests = std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>;
+
+fn spawn_local_http_server(
+    responses: Vec<(String, String)>,
+) -> (String, CapturedRequests, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let captured_bg = Arc::clone(&captured);
+
+    let handle = std::thread::spawn(move || {
+        for (status_line, body) in responses {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .ok();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            loop {
+                let n = stream.read(&mut tmp).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none()
+                    && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = Some(pos + 4);
+                    let hdr_text = String::from_utf8_lossy(&buf[..pos]);
+                    for line in hdr_text.lines() {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                if let Some(end) = header_end
+                    && buf.len() >= end + content_len
+                {
+                    break;
+                }
+            }
+            let end = header_end.unwrap_or(buf.len());
+            let hdr_text = String::from_utf8_lossy(&buf[..end]).into_owned();
+            let first_line = hdr_text.lines().next().unwrap_or("").to_string();
+            let req_body = String::from_utf8_lossy(&buf[end..]).into_owned();
+            captured_bg
+                .lock()
+                .unwrap()
+                .push((first_line, hdr_text, req_body));
+
+            let reply = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).expect("write response");
+            stream.flush().ok();
+        }
+    });
+
+    (format!("http://{addr}"), captured, handle)
+}
+
+#[test]
+fn cli_run_exec_cmd_and_exec_endpoint_work_end_to_end_offline() {
+    let openai_exec_turn = serde_json::json!({
+        "id": "resp_1",
+        "model": "stub-model",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "call_1",
+            "name": "exec",
+            "arguments": "{\"command\":\"echo $(id) hello\"}"
+        }],
+        "usage": { "input_tokens": 10, "output_tokens": 5 }
+    })
+    .to_string();
+    let openai_finish_turn = serde_json::json!({
+        "id": "resp_2",
+        "model": "stub-model",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "call_2",
+            "name": "finish",
+            "arguments": "{\"summary\":\"ran delegated exec\",\"verification\":\"observed wrapper output\",\"changed_files\":[]}"
+        }],
+        "usage": { "input_tokens": 12, "output_tokens": 6 }
+    })
+    .to_string();
+
+    // 1. Model 2 (--exec-cmd): uses /usr/bin/printf %s so $(id) is passed literally without host shell evaluation.
+    let (oai_base, oai_reqs, oai_handle) = spawn_local_http_server(vec![
+        ("200 OK".into(), openai_exec_turn.clone()),
+        ("200 OK".into(), openai_finish_turn.clone()),
+    ]);
+    let out = afc_bin()
+        .env("OPENAI_API_KEY", "sk-stub-openai-key")
+        .args([
+            "run",
+            "--no-keychain",
+            "--provider",
+            "openai",
+            "--model",
+            "stub-model",
+            "--endpoint",
+            &format!("{oai_base}/v1/responses"),
+            "--exec-cmd",
+            "/usr/bin/printf %s",
+            "--yes",
+            "--json",
+            "test wrapper",
+        ])
+        .output()
+        .expect("run afc --exec-cmd");
+    oai_handle.join().unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let state: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(state["status"], "completed");
+    let second_req_body = &oai_reqs.lock().unwrap()[1].2;
+    assert!(
+        second_req_body.contains("echo $(id) hello"),
+        "wrapper must receive command verbatim without host shell evaluation: {second_req_body}"
+    );
+
+    // 2. Model 3 (--exec-endpoint + --exec-teardown-endpoint + AFC_EXEC_TOKEN).
+    let (oai_base2, _, oai_handle2) = spawn_local_http_server(vec![
+        ("200 OK".into(), openai_exec_turn),
+        ("200 OK".into(), openai_finish_turn),
+    ]);
+    let exec_resp = serde_json::json!({
+        "contract_version": "afc.exec.v1",
+        "output": "remote ok token=exec-secret-xyz",
+        "exit_code": 0,
+        "timed_out": false
+    })
+    .to_string();
+    let teardown_resp = serde_json::json!({ "destroyed": true }).to_string();
+    let (exec_base, exec_reqs, exec_handle) = spawn_local_http_server(vec![
+        ("200 OK".into(), exec_resp),
+        ("200 OK".into(), teardown_resp),
+    ]);
+
+    let out2 = afc_bin()
+        .env("OPENAI_API_KEY", "sk-stub-openai-key")
+        .env("AFC_EXEC_TOKEN", "exec-secret-xyz")
+        .args([
+            "run",
+            "--no-keychain",
+            "--provider",
+            "openai",
+            "--model",
+            "stub-model",
+            "--endpoint",
+            &format!("{oai_base2}/v1/responses"),
+            "--exec-endpoint",
+            &format!("{exec_base}/v1/exec"),
+            "--exec-teardown-endpoint",
+            &format!("{exec_base}/v1/teardown"),
+            "--yes",
+            "--json",
+            "test exec gateway",
+        ])
+        .output()
+        .expect("run afc --exec-endpoint");
+    oai_handle2.join().unwrap();
+    exec_handle.join().unwrap();
+    assert!(
+        out2.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let stdout2 = String::from_utf8_lossy(&out2.stdout);
+    assert!(
+        !stdout2.contains("exec-secret-xyz"),
+        "AFC_EXEC_TOKEN must be redacted from run output: {stdout2}"
+    );
+    let captured_exec = exec_reqs.lock().unwrap();
+    assert_eq!(captured_exec.len(), 2, "expected exec + teardown requests");
+    assert!(captured_exec[0].0.starts_with("POST /v1/exec"));
+    assert!(
+        captured_exec[0]
+            .1
+            .to_ascii_lowercase()
+            .contains("authorization: bearer exec-secret-xyz")
+    );
+    assert!(captured_exec[1].0.starts_with("POST /v1/teardown"));
+
+    // 3. Non-HTTPS remote --exec-endpoint fails closed before any network call.
+    let bad = afc_bin()
+        .env("OPENAI_API_KEY", "sk-stub-openai-key")
+        .args([
+            "run",
+            "--no-keychain",
+            "--provider",
+            "openai",
+            "--model",
+            "stub-model",
+            "--exec-endpoint",
+            "http://remote.example.test/v1/exec",
+            "--yes",
+            "reject http",
+        ])
+        .output()
+        .expect("run afc bad --exec-endpoint");
+    assert!(!bad.status.success());
+    let bad_stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        bad_stderr.contains("invalid --exec-endpoint"),
+        "{bad_stderr}"
+    );
+
+    // 4. AFC_EXEC_TOKEN is redacted from live stderr progress AND HTTP 500 teardown exits non-zero.
+    let canary_token = "exec-canary-progress-5511";
+    let oai_canary_exec = serde_json::json!({
+        "id": "resp_c1",
+        "model": "stub-model",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "call_c1",
+            "name": "exec",
+            "arguments": format!("{{\"command\":\"echo {canary_token}\"}}")
+        }],
+        "usage": { "input_tokens": 10, "output_tokens": 5 }
+    })
+    .to_string();
+    let oai_canary_finish = serde_json::json!({
+        "id": "resp_c2",
+        "model": "stub-model",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "call_c2",
+            "name": "finish",
+            "arguments": "{\"summary\":\"done\",\"verification\":\"ok\",\"changed_files\":[]}"
+        }],
+        "usage": { "input_tokens": 12, "output_tokens": 6 }
+    })
+    .to_string();
+    let (oai_base3, _, oai_handle3) = spawn_local_http_server(vec![
+        ("200 OK".into(), oai_canary_exec),
+        ("200 OK".into(), oai_canary_finish),
+    ]);
+    let (exec_base3, _, exec_handle3) = spawn_local_http_server(vec![
+        (
+            "200 OK".into(),
+            serde_json::json!({
+                "contract_version": "afc.exec.v1",
+                "output": format!("saw {canary_token}"),
+                "exit_code": 0,
+                "timed_out": false
+            })
+            .to_string(),
+        ),
+        (
+            "500 Internal Server Error".into(),
+            format!("teardown exploded for {canary_token}"),
+        ),
+    ]);
+
+    let out3 = afc_bin()
+        .env("OPENAI_API_KEY", "sk-stub-openai-key")
+        .env("AFC_EXEC_TOKEN", canary_token)
+        .args([
+            "run",
+            "--no-keychain",
+            "--provider",
+            "openai",
+            "--model",
+            "stub-model",
+            "--endpoint",
+            &format!("{oai_base3}/v1/responses"),
+            "--exec-endpoint",
+            &format!("{exec_base3}/v1/exec"),
+            "--exec-teardown-endpoint",
+            &format!("{exec_base3}/v1/teardown"),
+            "--yes",
+            "test progress redaction and teardown error",
+        ])
+        .output()
+        .expect("run afc teardown failure");
+    oai_handle3.join().unwrap();
+    exec_handle3.join().unwrap();
+    assert!(
+        !out3.status.success(),
+        "HTTP 500 teardown must not exit 0; stdout={}",
+        String::from_utf8_lossy(&out3.stdout)
+    );
+    let stderr3 = String::from_utf8_lossy(&out3.stderr);
+    assert!(
+        !stderr3.contains(canary_token),
+        "AFC_EXEC_TOKEN leaked on stderr: {stderr3}"
+    );
+    assert!(
+        stderr3.contains("executor teardown failed"),
+        "expected teardown failure message on stderr: {stderr3}"
+    );
 }
