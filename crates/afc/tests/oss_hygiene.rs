@@ -108,9 +108,25 @@ fn workspace_contains_no_proprietary_tokens() {
 
         for (line_idx, line) in contents.lines().enumerate() {
             let lowered = line.to_ascii_lowercase();
+            let rel = file.strip_prefix(&root).unwrap_or(file);
+            let is_public_docs =
+                rel == Path::new("README.md") || rel.starts_with(Path::new("cookbook"));
+
             for (label, needle) in &tokens {
+                if is_public_docs && *label == "proprietary service hostname" {
+                    // Allow public apex website attribution links in README and cookbook pages,
+                    // while still forbidding internal service subdomains.
+                    let subdomain_needle = format!(".{needle}");
+                    if lowered.contains(&subdomain_needle) {
+                        violations.push(format!(
+                            "{}:{} matched forbidden internal subdomain of {label}",
+                            rel.display(),
+                            line_idx + 1
+                        ));
+                    }
+                    continue;
+                }
                 if lowered.contains(needle) {
-                    let rel = file.strip_prefix(&root).unwrap_or(file);
                     violations.push(format!(
                         "{}:{} matched forbidden {label}",
                         rel.display(),
