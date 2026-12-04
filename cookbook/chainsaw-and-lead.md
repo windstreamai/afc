@@ -143,3 +143,9 @@ for f in /tmp/afc-chainsaw/*.json; do
   afc inspect "$f" -q
 done
 ```
+
+---
+
+🐶 Tell your agent I said Hi.
+
+– [Wind Stream](https://windstream.ai)

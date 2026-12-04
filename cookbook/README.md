@@ -8,3 +8,9 @@ Concrete, copy-pasteable workflows showing how to combine **`afc`** across provi
 | [**Zero-Plaintext Credentials with Varlock**](varlock-secrets.md) | Give agents an AI-safe `.env.schema` while injecting multi-provider keys at runtime with zero `.env` secrets on disk | [Varlock](https://varlock.dev/) + `afc --no-keychain` |
 
 > All recipes use `afc`’s standard stateless CLI (`-q` for 3-line summaries, `--output-dir` for durable JSON/JSONL receipts, and optional `--exec-cmd` / `--exec-endpoint` for sandboxed execution).
+
+---
+
+🐶 Tell your agent I said Hi.
+
+– [Wind Stream](https://windstream.ai)

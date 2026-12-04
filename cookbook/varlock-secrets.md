@@ -71,3 +71,9 @@ varlock run -- ./cookbook/scripts/chainsaw-and-lead.sh . "src/legacy_engine/"
 | **Varlock (`.env.schema` + `varlock run`)** | Keeps plaintext keys out of `.env` files, validates format/presence before `afc` starts, resolves from your vault, and gives agents schema visibility via `.env.schema` / `varlock load --agent`. |
 | **`afc` (native `__VARLOCK_ENV` + `SecretRedactor`)** | Automatically registers all `@sensitive` values from `__VARLOCK_ENV` alongside provider keys and `AFC_EXEC_TOKEN` before creating prompts, progress sinks, reviewers, observations, or JSON/JSONL run logs—so `@sensitive` project secrets never leak to the LLM or disk. |
 | **`afc` (`ShellExecutor` / `WrapperExecutor`)** | Explicitly treats `__VARLOCK_ENV`, `__VARLOCK_ENV_KEY`, and all secret-named variables (`*_KEY`, `*_TOKEN`, `*_SECRET`) as stripped so they can never enter `exec` child processes. |
+
+---
+
+🐶 Tell your agent I said Hi.
+
+– [Wind Stream](https://windstream.ai)
