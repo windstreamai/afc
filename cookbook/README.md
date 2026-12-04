@@ -6,6 +6,8 @@ Concrete, copy-pasteable workflows showing how to combine **`afc`** across provi
 | --- | --- | --- |
 | [**The Chainsaw & The Lead**](chainsaw-and-lead.md) | Break model overcaution by pairing an aggressive simplifier (`gemini-4-neon`), a Lead Architect (`claude-fable-5-2`), and a decisive builder (`gpt-6-astra`) in one shell pipeline | Gemini + Anthropic + OpenAI |
 | [**The Builder & The Polisher**](builder-and-polisher.md) | Let a greenfield builder (`gpt-6-astra` or `claude-sonnet-5-5`) ship a tested v1 from zero, then hand the working repo to `gemini-4-neon` for a focused performance, UI, and copy polish pass | OpenAI / Anthropic + Gemini |
+| [**Cross-Provider Adversarial Code Review**](cross-provider-code-review.md) | Point a different model provider at `git diff origin/main...HEAD` for a read-only review that runs real reproducers and catches P0/P1 bugs before merge | Any cross-provider pair |
+| [**Recursive Self-Improvement (RSI)**](recursive-self-improvement.md) | Turn real observed faults into isolated worktree fixes, cross-provider reviews, and verified releases—the exact loop we used to evolve `afc` from `v0.1.0` to `v0.4.0` | OpenAI + Gemini / Anthropic |
 | [**Zero-Plaintext Credentials with Varlock**](varlock-secrets.md) | Give agents an AI-safe `.env.schema` while injecting multi-provider keys at runtime with zero `.env` secrets on disk | [Varlock](https://varlock.dev/) + `afc --no-keychain` |
 
 > All recipes use `afc`’s standard stateless CLI (`-q` for 3-line summaries, `--output-dir` for durable JSON/JSONL receipts, and optional `--exec-cmd` / `--exec-endpoint` for sandboxed execution).
