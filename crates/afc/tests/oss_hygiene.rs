@@ -76,6 +76,7 @@ fn workspace_contains_no_proprietary_tokens() {
         root.join("crates"),
         root.join("examples"),
         root.join("context"),
+        root.join("cookbook"),
         root.join(".github"),
         root.join("README.md"),
         root.join("AGENTS.md"),
