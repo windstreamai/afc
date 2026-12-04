@@ -1694,10 +1694,12 @@ async fn teardown_invoked_on_all_exit_paths_and_bounded_on_hang() {
     assert!(matches!(err, AfcError::Transport { .. }));
     assert_eq!(count.load(Ordering::SeqCst), 1);
 
-    // 4. Cooperative cancellation + bounded timeout on hanging teardown.
+    // 4. Cooperative cancellation + bounded timeout on hanging teardown surfaces error
+    // while preserving the persisted Cancelled snapshot in store.
     let count = Arc::new(AtomicUsize::new(0));
     let control = RunControl::new();
     control.cancel();
+    let store = Arc::new(MemoryRunStore::new());
     let effects = AgentEffects {
         model: Arc::new(ScriptedModel::new(vec![])),
         executor: Arc::new(CountingTeardownExecutor {
@@ -1706,22 +1708,29 @@ async fn teardown_invoked_on_all_exit_paths_and_bounded_on_hang() {
         }),
         approval: Arc::new(AlwaysApprove),
         reviewer: None,
-        store: Arc::new(MemoryRunStore::new()),
+        store: store.clone(),
         events: None,
     };
     let start = std::time::Instant::now();
-    let state = run_code_agent(
+    let err = run_code_agent(
         AgentOptions::new("cancel", "/tmp", "model-a", default_channels())
+            .with_run_id("run-cancel-hang")
             .with_control(control)
             .with_teardown_timeout(Duration::from_millis(50)),
         &effects,
     )
     .await
-    .unwrap();
-    assert_eq!(state.status, RunStatus::Cancelled);
+    .unwrap_err();
+    assert!(
+        matches!(err, AfcError::Execution(ref msg) if msg.contains("teardown timed out")),
+        "expected teardown timeout error, got: {err:?}"
+    );
     assert_eq!(count.load(Ordering::SeqCst), 1);
     assert!(
         start.elapsed() < Duration::from_secs(2),
         "hanging teardown must be bounded by teardown_timeout"
     );
+    let saved = store.latest_snapshot().unwrap();
+    assert_eq!(saved.id, "run-cancel-hang");
+    assert_eq!(saved.status, RunStatus::Cancelled);
 }

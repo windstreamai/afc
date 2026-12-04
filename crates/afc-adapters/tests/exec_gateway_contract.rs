@@ -200,3 +200,72 @@ async fn exec_gateway_rejects_bad_endpoints_http_errors_and_version_mismatch() {
     assert_eq!(obs.exit_code, 1);
     assert!(!obs.timed_out);
 }
+
+#[tokio::test]
+async fn exec_gateway_redacts_debug_transport_and_version_errors_and_surfaces_teardown_failures() {
+    let secret = "exec-canary-secret-8822";
+    let cfg = ExecGatewayConfig::new(
+        "http://127.0.0.1:8080/exec",
+        EndpointPolicy::localhost_only(),
+        "/workspace",
+    )
+    .with_bearer_token(secret)
+    .with_teardown_post("http://127.0.0.1:8080/teardown");
+
+    // Debug output must never leak bearer_token.
+    let dbg = format!("{cfg:?}");
+    assert!(!dbg.contains(secret), "Debug leaked bearer_token: {dbg}");
+    assert!(dbg.contains("[REDACTED]"), "{dbg}");
+
+    let transport = RecordingTransport::new(vec![
+        // 1. Server-controlled contract_version echoing secret.
+        ok_json(
+            serde_json::to_value(ExecGatewayResponse {
+                contract_version: format!("bad-{secret}"),
+                output: "x".into(),
+                exit_code: 0,
+                timed_out: false,
+            })
+            .unwrap(),
+        ),
+        // 2. Transport error containing secret.
+        Err(TransportError::Network {
+            retryable: true,
+            message: format!("proxy refused {secret}"),
+        }),
+        // 3. Teardown HTTP 500 containing secret.
+        Ok(HttpResponse {
+            status: 500,
+            headers: BTreeMap::new(),
+            body: format!("boom {secret}").into_bytes(),
+        }),
+        // 4. Teardown returning destroyed: false.
+        ok_json(serde_json::json!({ "destroyed": false })),
+    ]);
+
+    let gw = ExecGateway::with_transport(cfg, transport).unwrap();
+
+    let err1 = gw.execute("echo 1").await.unwrap_err().to_string();
+    assert!(
+        !err1.contains(secret),
+        "version error leaked secret: {err1}"
+    );
+    assert!(err1.contains("[REDACTED]"), "{err1}");
+
+    let err2 = gw.execute("echo 2").await.unwrap_err().to_string();
+    assert!(
+        !err2.contains(secret),
+        "transport error leaked secret: {err2}"
+    );
+    assert!(err2.contains("[REDACTED]"), "{err2}");
+
+    let td_err1 = gw.teardown().await.unwrap_err().to_string();
+    assert!(
+        !td_err1.contains(secret),
+        "teardown 500 leaked secret: {td_err1}"
+    );
+    assert!(td_err1.contains("HTTP 500"), "{td_err1}");
+
+    let td_err2 = gw.teardown().await.unwrap_err().to_string();
+    assert!(td_err2.contains("destroyed=false"), "{td_err2}");
+}

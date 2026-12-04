@@ -167,11 +167,13 @@ afc run --provider openai --model gpt-5.2 \
   --exec-cmd "docker exec -i devbox /bin/bash -c" \
   "Fix the failing unit test and run cargo test"
 
-# Remote machine over SSH (or a sandbox CLI such as hourglass exec)
+# Bubblewrap or sandbox CLI that preserves argv boundaries
 afc run --provider gemini --model gemini-2.5-pro \
-  --exec-cmd "ssh devbox -- /bin/bash -c" \
+  --exec-cmd "bwrap --ro-bind /usr /usr --bind . /work --chdir /work /bin/bash -c" \
   "Run the integration suite and report failures"
 ```
+
+> **Note:** `--exec-cmd` appends the raw command as a single final argv argument without invoking a host shell. Wrappers must preserve that argument boundary—tools like OpenSSH join remote arguments with spaces into a remote shell command, so SSH delegation requires a small quoting wrapper script (e.g., `printf '%q'` or `sh -c`) rather than raw `ssh host -- /bin/bash -c`.
 
 For headless controllers talking to a remote execution service speaking `afc.exec.v1` (such as a sandbox router bridge), pass `--exec-endpoint` (with optional `--exec-teardown-endpoint` and header-only `AFC_EXEC_TOKEN`):
 

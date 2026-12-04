@@ -6,6 +6,7 @@
 //! shell execution to any remote sandbox service or router speaking `afc.exec.v1`.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -53,7 +54,7 @@ pub struct ExecTeardownResponse {
 }
 
 /// Configuration for [`ExecGateway`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ExecGatewayConfig {
     /// Execution endpoint URL (`POST {endpoint}` speaking `afc.exec.v1`).
     pub endpoint: String,
@@ -150,6 +151,27 @@ impl ExecGatewayConfig {
     pub fn with_redactor(mut self, redactor: SecretRedactor) -> Self {
         self.redactor = redactor;
         self
+    }
+}
+
+impl fmt::Debug for ExecGatewayConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExecGatewayConfig")
+            .field("endpoint", &self.endpoint)
+            .field("endpoint_policy", &self.endpoint_policy)
+            .field("cwd", &self.cwd)
+            .field(
+                "bearer_token",
+                &self.bearer_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("teardown_endpoint", &self.teardown_endpoint)
+            .field("teardown_method", &self.teardown_method)
+            .field("timeout", &self.timeout)
+            .field("max_timeout", &self.max_timeout)
+            .field("http_overhead_grace", &self.http_overhead_grace)
+            .field("teardown_timeout", &self.teardown_timeout)
+            .field("max_output_bytes", &self.max_output_bytes)
+            .finish()
     }
 }
 
@@ -271,7 +293,7 @@ impl CommandExecutor for ExecGateway {
             .transport
             .send(req)
             .await
-            .map_err(map_transport_error)?;
+            .map_err(|err| map_transport_error_redacted(err, &self.redactor))?;
 
         if !(200..300).contains(&resp.status) {
             let snippet = self
@@ -297,9 +319,11 @@ impl CommandExecutor for ExecGateway {
         })?;
 
         if parsed.contract_version != EXEC_CONTRACT_VERSION {
+            let redacted_version = self
+                .redactor
+                .redact_and_truncate(&parsed.contract_version, 128);
             return Err(AfcError::InvalidProtocol(format!(
-                "unexpected exec gateway contract_version '{}'; expected '{EXEC_CONTRACT_VERSION}'",
-                parsed.contract_version
+                "unexpected exec gateway contract_version '{redacted_version}'; expected '{EXEC_CONTRACT_VERSION}'"
             )));
         }
 
@@ -346,7 +370,7 @@ impl CommandExecutor for ExecGateway {
             .transport
             .send(req)
             .await
-            .map_err(map_transport_error)?;
+            .map_err(|err| map_transport_error_redacted(err, &self.redactor))?;
 
         if !(200..300).contains(&resp.status) {
             let snippet = self
@@ -388,5 +412,19 @@ fn map_transport_error(err: TransportError) -> AfcError {
         TransportError::Network { retryable, message } => {
             AfcError::Transport { retryable, message }
         }
+    }
+}
+
+fn map_transport_error_redacted(err: TransportError, redactor: &SecretRedactor) -> AfcError {
+    match err {
+        TransportError::InvalidEndpoint(msg) => AfcError::InvalidProtocol(redactor.redact(&msg)),
+        TransportError::Timeout(msg) => AfcError::Transport {
+            retryable: false,
+            message: format!("exec gateway request timed out: {}", redactor.redact(&msg)),
+        },
+        TransportError::Network { retryable, message } => AfcError::Transport {
+            retryable,
+            message: redactor.redact(&message),
+        },
     }
 }

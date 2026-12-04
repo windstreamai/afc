@@ -948,4 +948,91 @@ fn cli_run_exec_cmd_and_exec_endpoint_work_end_to_end_offline() {
         bad_stderr.contains("invalid --exec-endpoint"),
         "{bad_stderr}"
     );
+
+    // 4. AFC_EXEC_TOKEN is redacted from live stderr progress AND HTTP 500 teardown exits non-zero.
+    let canary_token = "exec-canary-progress-5511";
+    let oai_canary_exec = serde_json::json!({
+        "id": "resp_c1",
+        "model": "stub-model",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "call_c1",
+            "name": "exec",
+            "arguments": format!("{{\"command\":\"echo {canary_token}\"}}")
+        }],
+        "usage": { "input_tokens": 10, "output_tokens": 5 }
+    })
+    .to_string();
+    let oai_canary_finish = serde_json::json!({
+        "id": "resp_c2",
+        "model": "stub-model",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "call_c2",
+            "name": "finish",
+            "arguments": "{\"summary\":\"done\",\"verification\":\"ok\",\"changed_files\":[]}"
+        }],
+        "usage": { "input_tokens": 12, "output_tokens": 6 }
+    })
+    .to_string();
+    let (oai_base3, _, oai_handle3) = spawn_local_http_server(vec![
+        ("200 OK".into(), oai_canary_exec),
+        ("200 OK".into(), oai_canary_finish),
+    ]);
+    let (exec_base3, _, exec_handle3) = spawn_local_http_server(vec![
+        (
+            "200 OK".into(),
+            serde_json::json!({
+                "contract_version": "afc.exec.v1",
+                "output": format!("saw {canary_token}"),
+                "exit_code": 0,
+                "timed_out": false
+            })
+            .to_string(),
+        ),
+        (
+            "500 Internal Server Error".into(),
+            format!("teardown exploded for {canary_token}"),
+        ),
+    ]);
+
+    let out3 = afc_bin()
+        .env("OPENAI_API_KEY", "sk-stub-openai-key")
+        .env("AFC_EXEC_TOKEN", canary_token)
+        .args([
+            "run",
+            "--no-keychain",
+            "--provider",
+            "openai",
+            "--model",
+            "stub-model",
+            "--endpoint",
+            &format!("{oai_base3}/v1/responses"),
+            "--exec-endpoint",
+            &format!("{exec_base3}/v1/exec"),
+            "--exec-teardown-endpoint",
+            &format!("{exec_base3}/v1/teardown"),
+            "--yes",
+            "test progress redaction and teardown error",
+        ])
+        .output()
+        .expect("run afc teardown failure");
+    oai_handle3.join().unwrap();
+    exec_handle3.join().unwrap();
+    assert!(
+        !out3.status.success(),
+        "HTTP 500 teardown must not exit 0; stdout={}",
+        String::from_utf8_lossy(&out3.stdout)
+    );
+    let stderr3 = String::from_utf8_lossy(&out3.stderr);
+    assert!(
+        !stderr3.contains(canary_token),
+        "AFC_EXEC_TOKEN leaked on stderr: {stderr3}"
+    );
+    assert!(
+        stderr3.contains("executor teardown failed"),
+        "expected teardown failure message on stderr: {stderr3}"
+    );
 }

@@ -342,8 +342,15 @@ pub struct AgentEffects {
 pub async fn run_code_agent(options: AgentOptions, effects: &AgentEffects) -> AfcResult<RunState> {
     let teardown_timeout = options.teardown_timeout;
     let result = run_code_agent_inner(options, effects).await;
-    let _ = teardown_executor(effects.executor.as_ref(), teardown_timeout).await;
-    result
+    let teardown_result = teardown_executor(effects.executor.as_ref(), teardown_timeout).await;
+    match (result, teardown_result) {
+        (Ok(state), Ok(())) => Ok(state),
+        (Ok(state), Err(teardown_err)) => Err(AfcError::Execution(format!(
+            "run finished with status {:?}, but executor teardown failed: {teardown_err}",
+            state.status
+        ))),
+        (Err(primary_err), _) => Err(primary_err),
+    }
 }
 
 async fn run_code_agent_inner(

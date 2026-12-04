@@ -282,6 +282,13 @@ async fn run_live(
     let resolved_cred = resolve_provider_credential(provider.into(), &cred_options)?;
     let api_key = resolved_cred.secret;
     let mut redactor = build_active_secret_redactor(&api_key);
+    let exec_token = std::env::var("AFC_EXEC_TOKEN")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    if let Some(token) = &exec_token {
+        redactor.register_secret(token.clone());
+    }
     let charter = load_charter(charter_path.as_deref(), &model)?;
     if !charter.permits_model(&model) {
         return Err(format!(
@@ -396,13 +403,13 @@ async fn run_live(
         Arc::new(ProgressSink::stderr(&model, effort, redactor.clone()))
     };
 
-    let exec_token = std::env::var("AFC_EXEC_TOKEN")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty());
-    if let Some(token) = &exec_token {
-        redactor.register_secret(token.clone());
-    }
+    let persisted_store = if let Some(dir) = &output_dir {
+        std::fs::create_dir_all(dir)
+            .map_err(|err| format!("failed to create output dir {}: {err}", dir.display()))?;
+        Some(Arc::new(JsonRunStore::with_redactor(dir, redactor.clone())))
+    } else {
+        None
+    };
 
     let max_exec_timeout = Duration::from_secs(max_exec_timeout_secs);
     let executor: Arc<dyn CommandExecutor> = if let Some(cmd_str) = exec_cmd {
@@ -469,23 +476,25 @@ async fn run_live(
     if let Some(eff) = effort {
         runner = runner.with_reasoning_effort(eff);
     }
-
-    let persisted_store = if let Some(dir) = &output_dir {
-        std::fs::create_dir_all(dir)
-            .map_err(|err| format!("failed to create output dir {}: {err}", dir.display()))?;
-        let store = Arc::new(JsonRunStore::with_redactor(dir, redactor.clone()));
+    if let Some(store) = &persisted_store {
         runner = runner.with_store(store.clone());
-        Some(store)
-    } else {
-        None
-    };
+    }
 
     let run_result = tokio::select! {
         res = runner.run(task) => res,
         sig = wait_for_termination_signal() => {
             control.cancel();
-            let _ = teardown_executor(executor.as_ref(), DEFAULT_TEARDOWN_TIMEOUT).await;
-            return Err(format!("afc run cancelled by {sig}"));
+            match teardown_executor(executor.as_ref(), DEFAULT_TEARDOWN_TIMEOUT).await {
+                Ok(()) => eprintln!("error: afc run cancelled by {sig}"),
+                Err(teardown_err) => eprintln!(
+                    "error: afc run cancelled by {sig} (teardown failed: {})",
+                    redactor.redact(&teardown_err.to_string())
+                ),
+            }
+            // Exit immediately after confirmed teardown so any blocked interactive stdin
+            // reader thread cannot prevent Tokio runtime shutdown on SIGINT/SIGTERM.
+            let code = if sig == "SIGTERM" { 143 } else { 130 };
+            std::process::exit(code);
         }
     };
     let state = run_result

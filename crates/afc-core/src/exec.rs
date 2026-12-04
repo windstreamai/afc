@@ -343,7 +343,12 @@ impl WrapperExecutorConfig {
 }
 
 /// Argv-based command executor delegating each approved command to a sandbox CLI wrapper
-/// (for example `docker exec -i devbox /bin/bash -c` or `ssh box -- /bin/bash -c`).
+/// (for example `docker exec -i devbox /bin/bash -c` or `bwrap ... -- /bin/bash -c`).
+///
+/// The raw command string is appended as the single final argv element without invoking an
+/// extra host shell. Wrappers must preserve that final argument boundary (for example,
+/// OpenSSH joins remote argv with spaces into a remote shell string, so SSH delegation
+/// requires a quoting wrapper script rather than raw `ssh host -- /bin/bash -c`).
 ///
 /// Host model credentials remain strictly outside the delegated execution environment and
 /// are scrubbed from captured output via [`SecretRedactor`].
