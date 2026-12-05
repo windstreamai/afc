@@ -1,0 +1,1 @@
+[{"type":"assistant_text","text":"Checking","phase":"commentary"},{"type":"opaque_reasoning","provider":"fixture","id":"rs_1","summary":["Plan"],"opaque_state":"fictional"},{"type":"tool_call","call_id":"call_1","tool":{"name":"exec","arguments":{"command":"printf demo","timeout_secs":1}}}]

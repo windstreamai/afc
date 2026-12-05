@@ -1770,3 +1770,29 @@ fn varlock_env_registers_only_sensitive_values_and_strips_varlock_vars() {
     ]);
     assert!(!env.contains_key("__VARLOCK_ENV"));
 }
+
+#[test]
+fn redact_json_value_scrubs_active_secrets_in_object_keys_and_values() {
+    let canary = "sk-fuzz-json-key-canary-998877";
+    let redactor = SecretRedactor::with_secrets([canary]);
+    let mut val = serde_json::json!({
+        "sk-fuzz-json-key-canary-998877": {
+            "nested": "ok",
+            "password": "secret-password-value"
+        },
+        "safe": "public-value"
+    });
+    redactor.redact_json_value(&mut val);
+    let serialized = val.to_string();
+    assert!(
+        !serialized.contains(canary),
+        "active secret leaked in JSON object key: {serialized}"
+    );
+    assert!(
+        !serialized.contains("secret-password-value"),
+        "secret-named key value leaked: {serialized}"
+    );
+    assert_eq!(val["safe"], "public-value");
+    assert_eq!(val["[REDACTED]"]["nested"], "ok");
+    assert_eq!(val["[REDACTED]"]["password"], "[REDACTED]");
+}

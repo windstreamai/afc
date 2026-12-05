@@ -1,0 +1,1 @@
+https://demo:fictional@example.com/path https://demo:@example.com https://demo@example.com https://demo:a:b@example.com/

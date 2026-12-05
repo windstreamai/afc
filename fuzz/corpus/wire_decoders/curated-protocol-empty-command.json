@@ -1,0 +1,1 @@
+[{"type":"tool_call","call_id":"call_1","tool":{"name":"exec","arguments":{"command":" ","timeout_secs":0}}}]

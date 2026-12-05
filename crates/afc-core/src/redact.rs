@@ -221,8 +221,8 @@ impl SecretRedactor {
         truncate_utf8(&redacted, max_bytes)
     }
 
-    /// Recursively redacts all string leaves (and string values under secret-named keys)
-    /// inside a [`serde_json::Value`] while preserving valid JSON types and structure.
+    /// Recursively redacts all string leaves, object keys, and string values under
+    /// secret-named keys inside a [`serde_json::Value`] while preserving valid JSON types.
     pub fn redact_json_value(&self, value: &mut serde_json::Value) {
         match value {
             serde_json::Value::String(s) => {
@@ -234,16 +234,19 @@ impl SecretRedactor {
                 }
             }
             serde_json::Value::Object(map) => {
-                for (k, v) in map.iter_mut() {
-                    if is_secret_env_name(k)
-                        && let serde_json::Value::String(s) = v
-                    {
+                let entries: Vec<(String, serde_json::Value)> =
+                    std::mem::take(map).into_iter().collect();
+                for (k, mut v) in entries {
+                    let secret_key = is_secret_env_name(&k);
+                    let redacted_key = self.redact(&k);
+                    if secret_key && let serde_json::Value::String(s) = &mut v {
                         if !s.is_empty() {
                             *s = REDACTED_PLACEHOLDER.to_string();
                         }
-                        continue;
+                    } else {
+                        self.redact_json_value(&mut v);
                     }
-                    self.redact_json_value(v);
+                    map.insert(redacted_key, v);
                 }
             }
             serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
