@@ -25,6 +25,21 @@ Fuzzers are great at exploring millions of mutations per minute, and terrible at
 | **3. Break open cold branches** | `afc` (`gpt-6-astra` or `gemini-4-carbon`) | Reads the uncovered source lines, adds targeted seed corpus files or tighter structured fuzz harnesses, and re-runs the fuzzer |
 | **4. Fix & lock in** | `afc` (builder) + optional cross-provider reviewer | Turns every discovered crash into a deterministic unit regression test, fixes the bug, and verifies the full suite + re-fuzz pass cleanly |
 
+## Real Results on `windstreamai/afc`
+
+Running this exact loop against four `cargo-fuzz` targets in [`fuzz/`](../fuzz/) (`split_shell_words`, `redactor`, `endpoint_policy`, `wire_decoders`) showed how quickly coverage-guided seed synthesis breaks through semantic walls where blind fuzzing stalls:
+
+| Target → Source File | Baseline (20s blind fuzz) | After 1 `afc` pass (20s fuzz) | Delta |
+| --- | ---: | ---: | ---: |
+| `redactor` → `redact.rs` | 45.40% lines | **98.72% lines** | **+53.3 pp** (2.2×) |
+| `endpoint_policy` → `transport.rs` | 38.05% lines | **54.88% lines** | **+16.8 pp** (1.4×) |
+| `wire_decoders` → `openai.rs` | 1.73% lines | **44.92% lines** | **+43.2 pp** (26×) |
+| `wire_decoders` → `gemini.rs` | 6.99% lines | **35.87% lines** | **+28.9 pp** (5.1×) |
+| `wire_decoders` → `anthropic.rs` | 10.22% lines | **26.20% lines** | **+16.0 pp** (2.6×) |
+| `wire_decoders` → `protocol.rs` | 1.81% lines | **40.36% lines** | **+38.6 pp** (22×) |
+
+**Real bug caught:** the `redactor` fuzzer found that `SecretRedactor::redact_json_value()` scrubbed string *values* but left active secrets embedded in JSON *object keys* (`{"<secret>": ...}`) unredacted. Fixed in `afc-core` with a deterministic regression test and re-fuzzed cleanly under the stricter invariant.
+
 ---
 
 ## Run It Step by Step

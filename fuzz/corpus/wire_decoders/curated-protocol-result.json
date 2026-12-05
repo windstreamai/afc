@@ -1,0 +1,1 @@
+[{"type":"tool_result","call_id":"call_1","output":{"ok":true}},{"type":"tool_call","call_id":"call_1","tool":{"name":"exec","arguments":{"command":"printf demo","timeout_secs":1}}}]

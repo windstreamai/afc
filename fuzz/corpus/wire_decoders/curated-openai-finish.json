@@ -1,0 +1,1 @@
+{"model":"gpt-6-astra","status":"completed","output":[{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Done"}]},{"type":"function_call","call_id":"call_1","name":"finish","arguments":"{\"summary\":\"Done\",\"verification\":\"Offline checks passed\",\"changed_files\":[\"demo.rs\"]}"}]}

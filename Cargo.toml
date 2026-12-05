@@ -6,6 +6,7 @@ members = [
     "crates/afc",
     "examples/charter-deployment",
 ]
+exclude = ["fuzz"]
 resolver = "2"
 
 [workspace.package]

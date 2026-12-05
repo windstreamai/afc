@@ -1,0 +1,8 @@
+--password "demo\"quoted" --api-key=fictional --token --other
+PASS: good
+credentials::tests
+token: false
+password: ***
+auth: [REDACTED]
+key: 'demo'
+--key demo

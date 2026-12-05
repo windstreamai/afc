@@ -1,0 +1,1 @@
+wrapper --label "a \"quoted\" arg" 'single space' path\ with\ space

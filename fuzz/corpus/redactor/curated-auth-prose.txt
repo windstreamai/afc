@@ -1,0 +1,1 @@
+Bearer abcDEF Bearer simple Bearer a.b_c= Bearer tiny Basic abCDefGHijkl Basic ordinarywords Basic bad!characters Basic x Bearer [REDACTED]
