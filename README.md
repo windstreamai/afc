@@ -198,6 +198,7 @@ Ready-to-run multi-model and operational recipes live in [`cookbook/`](cookbook/
 - [**The Builder & The Polisher**](cookbook/builder-and-polisher.md) — build a complete, tested v1 with `gpt-6-astra` or `claude-sonnet-5-5`, then hand it to `gemini-4-neon` to polish performance, UI, and copy.
 - [**Cross-Provider Adversarial Code Review**](cookbook/cross-provider-code-review.md) — run a read-only reviewer on a different provider that executes real reproducers against `git diff` before merge.
 - [**Recursive Self-Improvement (RSI)**](cookbook/recursive-self-improvement.md) — observe a real fault, fix it in an isolated worktree with `afc`, cross-provider review, and ship.
+- [**Fuzzer + Coverage + AI**](cookbook/fuzzer-coverage-ai.md) — run coverage-guided fuzzing loops where `afc` reads uncovered branches, crafts targeted seeds, and turns crashes into regression tests and fixes.
 - [**Zero-Plaintext Credentials with Varlock**](cookbook/varlock-secrets.md) — pair [Varlock](https://varlock.dev/)’s AI-safe `.env.schema` with `afc --no-keychain` so keys never sit on disk or enter `exec`.
 
 ---
