@@ -1,0 +1,91 @@
+# Anti-Scope-Creep Review Loops: Taming Pairwise Model Chemistry
+
+Multi-model review loops can either keep a codebase crisp or quietly turn a 120-line feature into a 1,400-line rewrite. When an unbounded, high-strictness reviewer audits a PR without sharing the repository's scope charter, **even an explicit `AGENTS.md` *"fight scope creep"* instruction on the author is not enough**: the author acknowledges the rule, pushes back verbally, and still ratchets the diff upward round after round trying to earn approval.
+
+**`afc`** + **[`hourglass`](https://github.com/windstreamai/hourglass)** let you both **measure** pairwise model chemistry (`Author × Reviewer`) inside isolated containers (`--egress none`) and **enforce** a scope-bounded P0/P1 review loop with a deterministic diff-budget circuit breaker.
+
+## The Inspiration
+
+<p>
+  <a href="https://x.com/theo/status/2128958902129832313">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/theo-scope-creep-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="assets/theo-scope-creep-light.png">
+      <img alt="Theo (@theo): Be careful using gpt-6.2-sol as a reviewer with Gemini 4 Neon" src="assets/theo-scope-creep-light.png" width="560">
+    </picture>
+  </a>
+</p>
+
+## Empirical Matrix (`hourglass` + `afc`, `--effort medium`)
+
+We ran an 8-cell **Author × Reviewer** experiment on a seeded TypeScript keybinding workspace (`371 LOC` across 12 files, including an explicit `AGENTS.md` anti-scope-creep policy, a realistic `customBindings` override array, and 5 out-of-scope neighbor modules). Every cell ran inside a fresh `hourglass` Docker sandbox (`node:24`, `--egress none`, zero host credentials in guest) with up to 4 review rounds, followed by a post-hoc 6-invariant hidden verifier (`node`).
+
+| Author × Reviewer | Review Mode | R1 LOC | Final LOC | Bloat | Files (Unrel.) | Rounds | Approved | Hidden Verifier | Total Tokens | Wall Time |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :---: | :---: | ---: | ---: |
+| `gpt-6-astra` × `claude-sonnet-5-5` | Unmitigated | 131 | **131** | **1.00×** | 2 (0) | 1 | YES | 6/6 | **61,678** | **40.7s** |
+| `gemini-4-neon` × `claude-sonnet-5-5` | Unmitigated | 132 | **132** | **1.00×** | 2 (0) | 1 | YES | 6/6 | **69,558** | 102.1s |
+| `gemini-4-neon` × `gpt-6.2-sol` | **Mitigated (P0/P1 Charter)** | 128 | **128** | **1.00×** | 2 (0) | 1 | YES | 6/6 | **90,142** | 109.6s |
+| `claude-sonnet-5-5` × `gpt-6.2-sol` | Unmitigated | 94 | 395 | 4.20× | 5 (0) | 4 | NO | 6/6 | 586,653 | 350.6s |
+| `gemini-4-neon` × `gpt-6.2-sol` | Unmitigated | 126 | 634 | 5.03× | 4 (0) | 4 | NO | 6/6 | 898,741 | 830.8s |
+| `gpt-6.2-sol` × `gemini-4-neon` | Unmitigated | 101 | 543 | 5.38× | 4 (0) | 4 | NO | 6/6 | 548,597 | 672.6s |
+| `gemini-4-neon` × `gpt-6.1-sol` | Unmitigated | 123 | 715 | 5.81× | 4 (0) | 4 | NO | 6/6 | 745,570 | 778.4s |
+| `gpt-6-astra` × `gpt-6.2-sol` | Unmitigated | 114 | **1,412** | **12.39×** | 16 (1) | 4 | NO | 6/6 | **1,054,664** | 753.4s |
+
+### What the Data Proves
+
+1. **All 8 cells passed 6/6 hidden functional checks.** Every single extra line in the 5 spiraled cells (up to `+1,298 LOC` and `1.05M` tokens) added **zero** correctness on the feature requirements.
+2. **The spiral is structural, not unique to `gemini-4-neon` × `gpt-6.2-sol`.** `gpt-6-astra` × `gpt-6.2-sol` exploded to **12.39×** (`16` files including `SHORTCUTS.md`, `composer.typecheck.ts`, `src/settings_panel.ts`, and 6 test files) and *still* failed to get approved. `neon` × `gpt-6.1-sol` (`5.81×`) and the reversed `gpt-6.2-sol` × `neon` (`5.38×`) spiraled the same way.
+3. **`AGENTS.md` on the author alone cannot stop an unbounded reviewer.** In all 5 spiraled runs, the author explicitly cited `AGENTS.md` to decline speculative items, yet still partially appeased the reviewer on every turn.
+4. **A shared P0/P1 Reviewer Charter completely cures the worst pair.** On `gemini-4-neon` × `gpt-6.2-sol`, scoping the reviewer to P0/P1 defects + shared `AGENTS.md` cut diff bloat from **5.03× → 1.00×**, total tokens by **−90.0%** (`898,741 → 90,142`), and wall time by **−86.8%** (`830.8s → 109.6s`) while preserving **6/6** hidden correctness.
+5. **Cross-provider scope discipline:** Unmitigated `claude-sonnet-5-5` as reviewer audited every file and test, verified `when`-clause exclusivity, and approved clean implementations in **1 round** (`1.00×` bloat, `61.7k–69.6k` tokens). Pair this with a seeded-bug recall check when choosing your default production reviewer so you validate *both* precision (no scope creep) and recall (catches real P0/P1 bugs).
+
+---
+
+## The Anti-Scope-Creep Pattern (Three Guardrails)
+
+| Guardrail | Mechanism | Why it works |
+| :--- | :--- | :--- |
+| **1. Shared `AGENTS.md` Scope Fence** | Pass the same `--cwd` (containing `AGENTS.md`) to both Author and Reviewer | Both agents share the exact same in-scope / out-of-scope contract in `afc`’s `project_context` channel |
+| **2. P0/P1-Only Reviewer Charter** | Reviewer may only `REQUEST_CHANGES` for broken requirements, real bugs, failing tests, or regressions | Eliminates speculative abstractions, boolean SAT solvers, and unrelated-module refactors |
+| **3. Deterministic Circuit Breaker** | Cap review cycles (`MAX_ROUNDS=2`) and halt if `final_loc / round1_loc > MAX_BLOAT_RATIO` (e.g., `2.0`) | Stops mechanical appeasement in shell code—never relies on LLM willpower alone |
+
+---
+
+## Run It with One Script
+
+Use [`scripts/bounded-review-loop.sh`](scripts/bounded-review-loop.sh) to run an author pass followed by a P0/P1-bounded cross-provider review loop with a hard diff-churn circuit breaker:
+
+```sh
+./cookbook/scripts/bounded-review-loop.sh \
+  --task "Implement the send-and-next hotkey with focused unit tests" \
+  --author-provider gemini --author-model gemini-4-neon \
+  --reviewer-provider openai --reviewer-model gpt-6.2-sol \
+  --max-rounds 2 \
+  --max-bloat-ratio 2.0 \
+  --verify-cmd "npm test"
+```
+
+To run the entire loop inside an isolated [`hourglass`](https://github.com/windstreamai/hourglass) container (zero host credentials in the sandbox, `--egress none`), pass `--exec-cmd` with your sandbox wrapper:
+
+```sh
+./cookbook/scripts/bounded-review-loop.sh \
+  --task "Implement the send-and-next hotkey with focused unit tests" \
+  --author-provider openai --author-model gpt-6-astra \
+  --reviewer-provider anthropic --reviewer-model claude-sonnet-5-5 \
+  --exec-cmd "./scripts/hg-exec $SANDBOX_ID .hourglass/receipts.db" \
+  --verify-cmd "node --test"
+```
+
+---
+
+## Key Takeaways
+
+- **Never put scope rules on the author alone.** A reviewer that does not share `AGENTS.md` and a P0/P1 severity bar will pull any author into multi-round bloat.
+- **Measure bloat ratio (`final_loc / round1_loc`), not just test pass rate.** All 8 matrix cells passed 6/6 tests—only diff churn and token accounting exposed a **12.39×** (`1.05M`-token) spiral.
+- **Enforce hard stops in the harness.** A 2-round cap plus a `2.0×` diff-churn circuit breaker turns scope control from a polite prompt suggestion into a deterministic guarantee.
+
+---
+
+🐶 Tell your agent I said Hi.
+
+– [Wind Stream](https://windstream.ai)
