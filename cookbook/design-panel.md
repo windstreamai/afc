@@ -18,6 +18,14 @@ Fan out three read-only frontier models in parallel via `afc`—each with a dist
 Use `afc` to run a parallel read-only design panel on this repo for <GOAL> with `gemini-4-neon` (architecture), `gpt-6-astra` (risk & execution), and `claude-fable-5-2` (validation & rigor). Synthesize where they agree, where they disagree, and a scoped build roadmap—then let’s review the tradeoffs together before writing code.
 ```
 
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/design-panel-reel-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/design-panel-reel-light.svg">
+    <img alt="loupe reel walkthrough: afc parallel 3-model read-only design panel" src="assets/design-panel-reel-dark.svg" width="820">
+  </picture>
+</p>
+
 ## Follow-On Discussion
 
 - **Tailor the lenses:** *"Swap the three lenses to Alpha/Macro, Portfolio/Risk, and Statistical Validation."*
