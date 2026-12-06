@@ -12,6 +12,13 @@ Fuzzers blast millions of mutations per minute but stall at semantic walls. Cove
   </a>
 </p>
 
+## Reference: `afc` Pattern
+
+```bash
+afc run --provider openai --model gpt-6-astra --effort medium --max-exec-timeout-secs 600 --yes -q \
+  "Fuzz <FUZZ_TARGET> 90s, inspect cold coverage branches, add targeted seeds, re-fuzz, and fix crashes with regression tests"
+```
+
 ## Tell Your Agent
 
 ```text

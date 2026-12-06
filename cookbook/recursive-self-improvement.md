@@ -11,18 +11,18 @@ Harden a CLI, library, or agent harness by turning real observed faults into iso
 | `v0.4.0` | Long-horizon benchmark exposed 4 runtime faults | `gpt-6-astra` fixed all 4 in 18 steps; flipped a 4.8h task from failure to pass (PR #22) |
 | `v0.4.1+` | Chemistry matrix caught Anthropic `end_turn` decode error | Added `end_turn` decoding + bounded nudge; flipped `claude-sonnet-5-5` R1 from crash to 2/2 P1 recall in 7.1s (PR #37) |
 
-## Tell Your Agent
-
-```text
-Run an RSI cycle for <OBSERVED_FAULT>: first agree with me on exact owned files, invariants, and verification commands, then spin up an isolated git worktree and use `afc` (`gpt-6-astra`) to implement the fix + regression tests. Follow with a read-only cross-provider review (`claude-sonnet-5-5`), and re-run the original failing workload before opening a PR.
-```
-
 ## Reference: `afc` Pattern
 
 ```bash
 git worktree add -b feat/<slug> ../wt-<slug> origin/main
 afc run --provider openai --model gpt-6-astra --effort medium --retries 2 -C ../wt-<slug> --yes -q "<SCOPED_FAULT_SPEC>"
 afc run --provider anthropic --model claude-sonnet-5-5 --effort medium --retries 2 -C ../wt-<slug> --yes "Read-only P0/P1 review of git diff origin/main...HEAD"
+```
+
+## Tell Your Agent
+
+```text
+Run an RSI cycle for <OBSERVED_FAULT>: first agree with me on exact owned files, invariants, and verification commands, then spin up an isolated git worktree and use `afc` (`gpt-6-astra`) to implement the fix + regression tests. Follow with a read-only cross-provider review (`claude-sonnet-5-5`), and re-run the original failing workload before opening a PR.
 ```
 
 ## Explore more with AFC

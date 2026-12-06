@@ -12,6 +12,13 @@ Unbounded reviewers pull any author into multi-round diff bloat—even when `AGE
   </a>
 </p>
 
+## Reference: `afc` Pattern
+
+```bash
+afc run --provider openai --model gpt-6-astra --effort medium --yes -q "Implement <TASK> minimally per AGENTS.md"
+afc run --provider anthropic --model claude-sonnet-5-5 --effort medium --yes "Read-only P0/P1 review of git diff HEAD against AGENTS.md (max 2 rounds, 2x LOC cap)"
+```
+
 ## Tell Your Agent
 
 ```text

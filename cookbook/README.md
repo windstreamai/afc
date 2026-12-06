@@ -2,7 +2,7 @@
 
 Agent-first workflows for driving **`afc`** across providers, sandboxes, and secret managers.
 
-Each recipe leads with a short, copy-pasteable **`Tell Your Agent`** action plus follow-on ideas to steer the workflow interactively with your coding agent—no opaque wrapper scripts.
+Each recipe anchors on the concise **`afc` Reference Pattern**, followed by a copy-pasteable **`Tell Your Agent`** action and **`Explore more with AFC`** prompts—no opaque wrapper scripts.
 
 | Recipe | What it shows | Providers / Tools |
 | --- | --- | --- |

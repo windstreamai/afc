@@ -2,12 +2,6 @@
 
 Keep multi-provider API keys out of local `.env` files while giving agents schema visibility via [Varlock](https://varlock.dev/). When launched through `varlock run -- afc run --no-keychain ...`, `afc` automatically ingests every `@sensitive` value from `__VARLOCK_ENV` into `SecretRedactor` and strips `__VARLOCK_ENV` from every `exec` subprocess.
 
-## Tell Your Agent
-
-```text
-Set up a Varlock `.env.schema` for this repo declaring `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, and any `@sensitive` project secrets backed by my vault (no plaintext `.env`). Validate it safely with `varlock load --agent --format json-full`, and wrap our `afc run` calls with `varlock run -- afc run --no-keychain ...`.
-```
-
 ## Reference: `.env.schema` & `varlock run`
 
 ```env
@@ -31,6 +25,12 @@ PRIMARY_DSN=exec('op read "op://dev/db/dsn"')
 ```bash
 varlock load --agent --format json-full
 varlock run -- afc run --no-keychain --provider openai --model gpt-6-astra --effort medium -C . --yes -q "Run tests and fix regressions"
+```
+
+## Tell Your Agent
+
+```text
+Set up a Varlock `.env.schema` for this repo declaring `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, and any `@sensitive` project secrets backed by my vault (no plaintext `.env`). Validate it safely with `varlock load --agent --format json-full`, and wrap our `afc run` calls with `varlock run -- afc run --no-keychain ...`.
 ```
 
 ## Explore more with AFC

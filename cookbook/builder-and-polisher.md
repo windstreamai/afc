@@ -12,18 +12,18 @@ Separate greenfield construction from craft: let a strong builder (`gpt-6-astra`
   </a>
 </p>
 
-## Tell Your Agent
-
-```text
-Build <SPEC> on a clean branch using `afc` in two passes: first let `gpt-6-astra` ship a complete, tested v1 and make a local checkpoint commit, then hand the working repo to `gemini-4-neon` to polish slow paths, UI hierarchy, and awkward copy while keeping all tests green. Walk me through the polish diff before we merge.
-```
-
 ## Reference: `afc` Pattern
 
 ```bash
 afc run --provider openai --model gpt-6-astra --effort medium --yes -q "Build tested v1 end to end: <SPEC>"
 git add -A && git commit -m "chore: v1 baseline"
 afc run --provider gemini --model gemini-4-neon --effort medium --yes -q "Polish slow paths, UI, and copy without dropping features; keep all tests green"
+```
+
+## Tell Your Agent
+
+```text
+Build <SPEC> on a clean branch using `afc` in two passes: first let `gpt-6-astra` ship a complete, tested v1 and make a local checkpoint commit, then hand the working repo to `gemini-4-neon` to polish slow paths, UI hierarchy, and awkward copy while keeping all tests green. Walk me through the polish diff before we merge.
 ```
 
 ## Explore more with AFC

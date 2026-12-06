@@ -22,18 +22,18 @@ Break model overcaution by pairing a bold simplifier (`gemini-4-neon`), a Lead A
   </a>
 </p>
 
-## Tell Your Agent
-
-```text
-Simplify <TARGET> on a clean branch using `afc`: first have `gemini-4-neon` draft an aggressive read-only deletion/simplification plan, then have `claude-fable-5-2` act as Lead Architect to critique and sharpen that plan without losing invariants. Show me the Lead’s spec before handing implementation to `gpt-6-astra`.
-```
-
 ## Reference: `afc` Pattern
 
 ```bash
 afc run --provider gemini --model gemini-4-neon --effort medium --yes -q "Plan-only chainsaw simplification of <TARGET> -> .afc-plan-neon.md"
 afc run --provider anthropic --model claude-fable-5-2 --effort medium --yes -q "Lead Architect: critique .afc-plan-neon.md -> .afc-plan-lead.md"
 afc run --provider openai --model gpt-6-astra --effort medium --yes -q "Implement .afc-plan-lead.md and verify build/lint/tests"
+```
+
+## Tell Your Agent
+
+```text
+Simplify <TARGET> on a clean branch using `afc`: first have `gemini-4-neon` draft an aggressive read-only deletion/simplification plan, then have `claude-fable-5-2` act as Lead Architect to critique and sharpen that plan without losing invariants. Show me the Lead’s spec before handing implementation to `gpt-6-astra`.
 ```
 
 ## Explore more with AFC

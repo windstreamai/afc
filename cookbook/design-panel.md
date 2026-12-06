@@ -12,10 +12,13 @@ Fan out three read-only frontier models in parallel via `afc`—each with a dist
   </a>
 </p>
 
-## Tell Your Agent
+## Reference: `afc` Pattern
 
-```text
-Use `afc` to run a parallel read-only design panel on this repo for <GOAL> with `gemini-4-neon` (architecture), `gpt-6-astra` (risk & execution), and `claude-fable-5-2` (validation & rigor). Synthesize where they agree, where they disagree, and a scoped build roadmap—then let’s review the tradeoffs together before writing code.
+```bash
+afc run --provider gemini --model gemini-4-neon --effort medium --yes --json "Read-only architecture audit for <GOAL>..." &
+afc run --provider openai --model gpt-6-astra --effort medium --yes --json "Read-only risk & execution audit for <GOAL>..." &
+afc run --provider anthropic --model claude-fable-5-2 --effort medium --yes --json "Read-only validation & rigor audit for <GOAL>..." &
+wait
 ```
 
 <p>
@@ -25,14 +28,10 @@ Use `afc` to run a parallel read-only design panel on this repo for <GOAL> with 
     <img alt="loupe reel walkthrough: afc parallel 3-model read-only design panel" src="assets/design-panel-reel-dark.svg" width="820">
   </picture>
 </p>
+## Tell Your Agent
 
-## Reference: `afc` Pattern
-
-```bash
-afc run --provider gemini --model gemini-4-neon --effort medium --yes --json "Read-only architecture audit for <GOAL>..." &
-afc run --provider openai --model gpt-6-astra --effort medium --yes --json "Read-only risk & execution audit for <GOAL>..." &
-afc run --provider anthropic --model claude-fable-5-2 --effort medium --yes --json "Read-only validation & rigor audit for <GOAL>..." &
-wait
+```text
+Use `afc` to run a parallel read-only design panel on this repo for <GOAL> with `gemini-4-neon` (architecture), `gpt-6-astra` (risk & execution), and `claude-fable-5-2` (validation & rigor). Synthesize where they agree, where they disagree, and a scoped build roadmap—then let’s review the tradeoffs together before writing code.
 ```
 
 ## Explore more with AFC
