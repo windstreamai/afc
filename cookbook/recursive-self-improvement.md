@@ -17,13 +17,6 @@ Harden a CLI, library, or agent harness by turning real observed faults into iso
 Run an RSI cycle for <OBSERVED_FAULT>: first agree with me on exact owned files, invariants, and verification commands, then spin up an isolated git worktree and use `afc` (`gpt-6-astra`) to implement the fix + regression tests. Follow with a read-only cross-provider review (`claude-sonnet-5-5`), and re-run the original failing workload before opening a PR.
 ```
 
-## Follow-On Discussion
-
-- **Tighten scope:** *"Keep zero new external dependencies and cap diff size to the owned files."*
-- **Pick providers:** *"Swap author/reviewer to `claude-sonnet-5-5` + `gpt-6.1-sol`."*
-- **Run offline checks:** *"Verify formatting, lint, and full offline tests before running the live repro."*
-- **Record provenance:** *"Save `afc` JSON snapshots under `/tmp/afc-rsi` so we can inspect step counts and token usage."*
-
 ## Reference: `afc` Pattern
 
 ```bash
@@ -31,6 +24,13 @@ git worktree add -b feat/<slug> ../wt-<slug> origin/main
 afc run --provider openai --model gpt-6-astra --effort medium --retries 2 -C ../wt-<slug> --yes -q "<SCOPED_FAULT_SPEC>"
 afc run --provider anthropic --model claude-sonnet-5-5 --effort medium --retries 2 -C ../wt-<slug> --yes "Read-only P0/P1 review of git diff origin/main...HEAD"
 ```
+
+## Explore more with AFC
+
+- **Tighten scope:** *"Keep zero new external dependencies and cap diff size to the owned files."*
+- **Pick providers:** *"Swap author/reviewer to `claude-sonnet-5-5` + `gpt-6.1-sol`."*
+- **Run offline checks:** *"Verify formatting, lint, and full offline tests before running the live repro."*
+- **Record provenance:** *"Save `afc` JSON snapshots under `/tmp/afc-rsi` so we can inspect step counts and token usage."*
 
 ---
 

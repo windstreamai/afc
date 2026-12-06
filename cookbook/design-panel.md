@@ -26,13 +26,6 @@ Use `afc` to run a parallel read-only design panel on this repo for <GOAL> with 
   </picture>
 </p>
 
-## Follow-On Discussion
-
-- **Tailor the lenses:** *"Swap the three lenses to Alpha/Macro, Portfolio/Risk, and Statistical Validation."*
-- **Swap a panelist:** *"Use `claude-opus-5-5` instead of `claude-fable-5-2`, and keep receipts in `.afc-panel/`."*
-- **Isolate execution:** *"Run the panelists inside an `--egress none` `hourglass` sandbox via `--exec-cmd`, or wrap `afc` with `varlock run --`."*
-- **Move to build:** *"We agree on option B—save the spec and build it using the Builder & Polisher pattern."*
-
 ## Reference: `afc` Pattern
 
 ```bash
@@ -41,6 +34,13 @@ afc run --provider openai --model gpt-6-astra --effort medium --yes --json "Read
 afc run --provider anthropic --model claude-fable-5-2 --effort medium --yes --json "Read-only validation & rigor audit for <GOAL>..." &
 wait
 ```
+
+## Explore more with AFC
+
+- **Tailor the lenses:** *"Swap the three lenses to Alpha/Macro, Portfolio/Risk, and Statistical Validation."*
+- **Swap a panelist:** *"Use `claude-opus-5-5` instead of `claude-fable-5-2`, and keep receipts in `.afc-panel/`."*
+- **Isolate execution:** *"Run the panelists inside an `--egress none` `hourglass` sandbox via `--exec-cmd`, or wrap `afc` with `varlock run --`."*
+- **Move to build:** *"We agree on option B—save the spec and build it using the Builder & Polisher pattern."*
 
 ---
 

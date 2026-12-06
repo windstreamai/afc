@@ -8,12 +8,6 @@ Keep multi-provider API keys out of local `.env` files while giving agents schem
 Set up a Varlock `.env.schema` for this repo declaring `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, and any `@sensitive` project secrets backed by my vault (no plaintext `.env`). Validate it safely with `varlock load --agent --format json-full`, and wrap our `afc run` calls with `varlock run -- afc run --no-keychain ...`.
 ```
 
-## Follow-On Discussion
-
-- **Pick your vault backend:** *"Use 1Password (`op read`), AWS Secrets Manager, or local encrypted Varlock plugins."*
-- **Protect non-key secrets:** *"Mark `PRIMARY_DSN` as `@sensitive` so `afc` redacts it automatically even though its name has no `KEY`/`TOKEN`."*
-- **Combine with sandboxes:** *"Also declare `AFC_EXEC_TOKEN` as `@sensitive` for `--exec-endpoint` runs."*
-
 ## Reference: `.env.schema` & `varlock run`
 
 ```env
@@ -38,6 +32,12 @@ PRIMARY_DSN=exec('op read "op://dev/db/dsn"')
 varlock load --agent --format json-full
 varlock run -- afc run --no-keychain --provider openai --model gpt-6-astra --effort medium -C . --yes -q "Run tests and fix regressions"
 ```
+
+## Explore more with AFC
+
+- **Pick your vault backend:** *"Use 1Password (`op read`), AWS Secrets Manager, or local encrypted Varlock plugins."*
+- **Protect non-key secrets:** *"Mark `PRIMARY_DSN` as `@sensitive` so `afc` redacts it automatically even though its name has no `KEY`/`TOKEN`."*
+- **Combine with sandboxes:** *"Also declare `AFC_EXEC_TOKEN` as `@sensitive` for `--exec-endpoint` runs."*
 
 ---
 
