@@ -29,7 +29,7 @@ wait
   </picture>
 </p>
 
-## Tell Your Agent
+## Tell your agent
 
 ```text
 Use `afc` to run a parallel read-only design panel on this repo for <GOAL> with

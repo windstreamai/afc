@@ -20,7 +20,7 @@ git add -A && git commit -m "chore: v1 baseline"
 afc run --provider gemini --model gemini-4-neon --effort medium --yes -q "Polish slow paths, UI, and copy without dropping features; keep all tests green"
 ```
 
-## Tell Your Agent
+## Tell your agent
 
 ```text
 Build <SPEC> on a clean branch using `afc` in two passes: first let `gpt-6-astra`

@@ -30,7 +30,7 @@ afc run --provider anthropic --model claude-fable-5-2 --effort medium --yes -q "
 afc run --provider openai --model gpt-6-astra --effort medium --yes -q "Implement .afc-plan-lead.md and verify build/lint/tests"
 ```
 
-## Tell Your Agent
+## Tell your agent
 
 ```text
 Simplify <TARGET> on a clean branch using `afc`: first have `gemini-4-neon` draft an

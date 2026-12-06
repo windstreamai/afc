@@ -19,7 +19,7 @@ afc run --provider openai --model gpt-6-astra --effort medium --yes -q "Implemen
 afc run --provider anthropic --model claude-sonnet-5-5 --effort medium --yes "Read-only P0/P1 review of git diff HEAD against AGENTS.md (max 2 rounds, 2x LOC cap)"
 ```
 
-## Tell Your Agent
+## Tell your agent
 
 ```text
 Implement <TASK> minimally per `AGENTS.md`, then use `afc` to run a read-only

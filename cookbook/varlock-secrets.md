@@ -27,7 +27,7 @@ varlock load --agent --format json-full
 varlock run -- afc run --no-keychain --provider openai --model gpt-6-astra --effort medium -C . --yes -q "Run tests and fix regressions"
 ```
 
-## Tell Your Agent
+## Tell your agent
 
 ```text
 Set up a Varlock `.env.schema` for this repo declaring `OPENAI_API_KEY`,

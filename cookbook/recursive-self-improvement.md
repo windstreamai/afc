@@ -19,7 +19,7 @@ afc run --provider openai --model gpt-6-astra --effort medium --retries 2 -C ../
 afc run --provider anthropic --model claude-sonnet-5-5 --effort medium --retries 2 -C ../wt-<slug> --yes "Read-only P0/P1 review of git diff origin/main...HEAD"
 ```
 
-## Tell Your Agent
+## Tell your agent
 
 ```text
 Run an RSI cycle for <OBSERVED_FAULT>: first agree with me on exact owned files,
