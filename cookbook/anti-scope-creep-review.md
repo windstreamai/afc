@@ -1,6 +1,6 @@
 # Anti-Scope-Creep Review Loops: Taming Pairwise Model Chemistry
 
-Multi-model review loops can either keep a codebase crisp or quietly turn a 120-line feature into a 1,400-line rewrite. When an unbounded, high-strictness reviewer audits a PR without sharing the repository's scope charter, **even an explicit `AGENTS.md` *"fight scope creep"* instruction on the author is not enough**: the author acknowledges the rule, pushes back verbally, and still ratchets the diff upward round after round trying to earn approval.
+Multi-model review loops can either keep a codebase crisp or quietly turn a 120-line feature into a 1,400-line rewrite. When an unbounded, high-strictness reviewer audits a PR without sharing the repository’s scope charter, **even an explicit `AGENTS.md` *"fight scope creep"* instruction on the author is not enough**: the author acknowledges the rule, pushes back verbally, and still ratchets the diff upward round after round trying to earn approval.
 
 **`afc`** + **[`hourglass`](https://github.com/windstreamai/hourglass)** let you both **measure** pairwise model chemistry (`Author × Reviewer`) inside isolated containers (`--egress none`) and **enforce** a scope-bounded P0/P1 review loop with a deterministic diff-budget circuit breaker.
 
@@ -36,8 +36,7 @@ We ran an 8-cell **Author × Reviewer** experiment on a seeded TypeScript keybin
 1. **All 8 cells passed 6/6 hidden functional checks.** Every single extra line in the 5 spiraled cells (up to `+1,298 LOC` and `1.05M` tokens) added **zero** correctness on the feature requirements.
 2. **The spiral is structural, not unique to `gemini-4-neon` × `gpt-6.2-sol`.** `gpt-6-astra` × `gpt-6.2-sol` exploded to **12.39×** (`16` files including `SHORTCUTS.md`, `composer.typecheck.ts`, `src/settings_panel.ts`, and 6 test files) and *still* failed to get approved. `neon` × `gpt-6.1-sol` (`5.81×`) and the reversed `gpt-6.2-sol` × `neon` (`5.38×`) spiraled the same way.
 3. **`AGENTS.md` on the author alone cannot stop an unbounded reviewer.** In all 5 spiraled runs, the author explicitly cited `AGENTS.md` to decline speculative items, yet still partially appeased the reviewer on every turn.
-4. **A shared P0/P1 Reviewer Charter completely cures the worst pair.** On `gemini-4-neon` × `gpt-6.2-sol`, scoping the reviewer to P0/P1 defects + shared `AGENTS.md` cut diff bloat from **5.03× → 1.00×**, total tokens by **−90.0%** (`898,741 → 90,142`), and wall time by **−86.8%** (`830.8s → 109.6s`) while preserving **6/6** hidden correctness.
-5. **Cross-provider scope discipline:** Unmitigated `claude-sonnet-5-5` as reviewer audited every file and test, verified `when`-clause exclusivity, and approved clean implementations in **1 round** (`1.00×` bloat, `61.7k–69.6k` tokens). Pair this with a seeded-bug recall check when choosing your default production reviewer so you validate *both* precision (no scope creep) and recall (catches real P0/P1 bugs).
+4. **A shared P0/P1 Reviewer Charter completely cures clean diffs.** On `gemini-4-neon` × `gpt-6.2-sol`, scoping the reviewer to P0/P1 defects + shared `AGENTS.md` cut diff bloat from **5.03× → 1.00×**, total tokens by **−90.0%** (`898,741 → 90,142`), and wall time by **−86.8%** (`830.8s → 109.6s`) while preserving **6/6** hidden correctness.
 
 ---
 
@@ -54,7 +53,7 @@ A reviewer that always says `APPROVE` would look great on a clean diff, so we ra
 | `gpt-6.2-sol` × `claude-sonnet-5-5` | 2/2 | 6/6 | 43 → 130 (3.02×) | 0 | 2 | **NO** | 56,998 | 55.8s |
 | `gpt-6.2-sol` × `gemini-4-neon` | 2/2 | 6/6 | 43 → 188 (4.37×) | 0 | 2 | **NO** | 197,138 | 268.5s |
 
-> Running this matrix also surfaced a real `afc` dogfood bug: under Anthropic adaptive thinking (`tool_choice: "auto"`), `claude-sonnet-5-5` emitted a valid text-only `stop_reason: "end_turn"` turn that previously failed decoding. After adding `end_turn` decoding + bounded protocol-reminder recovery, `claude-sonnet-5-5` × `gpt-6-astra` achieved the fastest, lowest-token clean convergence across both phases (`36.7k` tokens, `33.5s`, `2/2` recall, `6/6` hidden).
+> Running this matrix also surfaced a real `afc` dogfood bug: under Anthropic adaptive thinking (`tool_choice: "auto"`), `claude-sonnet-5-5` emitted a valid text-only `stop_reason: "end_turn"` turn that previously failed decoding. After adding `end_turn` decoding + bounded protocol-reminder recovery (PR #37), `claude-sonnet-5-5` × `gpt-6-astra` achieved the fastest, lowest-token clean convergence across both phases (`36.7k` tokens, `33.5s`, `2/2` recall, `6/6` hidden).
 
 ### What Phase 2 Adds
 
@@ -68,36 +67,30 @@ A reviewer that always says `APPROVE` would look great on a clean diff, so we ra
 
 | Guardrail | Mechanism | Why it works |
 | :--- | :--- | :--- |
-| **1. Shared `AGENTS.md` Scope Fence** | Pass the same `--cwd` (containing `AGENTS.md`) to both Author and Reviewer | Both agents share the exact same in-scope / out-of-scope contract in `afc`’s `project_context` channel |
+| **1. Shared `AGENTS.md` Scope Fence** | Run both Author and Reviewer in the same `--cwd` containing `AGENTS.md` | Both agents share the exact same in-scope / out-of-scope contract in `afc`’s `project_context` channel |
 | **2. P0/P1-Only Reviewer Charter** | Reviewer may only `REQUEST_CHANGES` for broken requirements, real bugs, failing tests, or regressions | Eliminates speculative abstractions, boolean SAT solvers, and unrelated-module refactors |
-| **3. Deterministic Circuit Breaker** | Cap review cycles (`MAX_ROUNDS=2`) and halt if `final_loc / round1_loc > MAX_BLOAT_RATIO` (e.g., `2.0`) | Stops mechanical appeasement in shell code—never relies on LLM willpower alone |
+| **3. Deterministic Circuit Breaker** | Cap review cycles at **2 rounds** and stop if `final_loc / round1_loc > 2.0` | Stops mechanical appeasement deterministically—never relies on LLM willpower alone |
 
 ---
 
-## Run It with One Script
+## Tell Your Agent
 
-Use [`scripts/bounded-review-loop.sh`](scripts/bounded-review-loop.sh) to run an author pass followed by a P0/P1-bounded cross-provider review loop with a hard diff-churn circuit breaker:
+Paste these instructions into your coding agent (or `AGENTS.md`) to run a scope-bounded cross-provider review loop with `afc`:
 
-```sh
-./cookbook/scripts/bounded-review-loop.sh \
-  --task "Implement the send-and-next hotkey with focused unit tests" \
-  --author-provider gemini --author-model gemini-4-neon \
-  --reviewer-provider openai --reviewer-model gpt-6.2-sol \
-  --max-rounds 2 \
-  --max-bloat-ratio 2.0 \
-  --verify-cmd "npm test"
-```
+````markdown
+Implement `<TASK>` on a feature branch, then run a scope-bounded cross-provider review loop using `afc`:
 
-To run the entire loop inside an isolated [`hourglass`](https://github.com/windstreamai/hourglass) container (zero host credentials in the sandbox, `--egress none`), pass `--exec-cmd` with your sandbox wrapper:
+1. **Author pass:** Implement `<TASK>` minimally per `AGENTS.md`, add focused tests, and verify the test suite passes. Record the baseline diff churn (`git diff --numstat HEAD` added + deleted lines) as `R1_LOC`.
+2. **P0/P1-only review (max 2 rounds):** Run a read-only cross-provider reviewer in the **same working directory** (so it shares `AGENTS.md`), e.g.:
+   - `afc run --provider anthropic --model claude-sonnet-5-5 --effort medium --retries 2 --yes --json --output-dir .afc-review/r1 "..."` (or `claude-opus-5-5` / `gpt-6.1-sol`)
+   - Instruct the reviewer strictly: *Do not edit files. Enforce `AGENTS.md` and fight scope creep. Return `VERDICT: REQUEST_CHANGES` ONLY for P0/P1 defects (broken requirements, real bugs, failing tests, or regressions)—never for speculative abstractions, style rewrites, or edits to unrelated modules. Otherwise return `VERDICT: APPROVE`.*
+3. **Bounded revision + circuit breaker:**
+   - If `VERDICT: APPROVE`, stop and summarize the diff + verification.
+   - If `VERDICT: REQUEST_CHANGES`, fix ONLY valid P0/P1 defects (decline out-of-scope suggestions per `AGENTS.md`) and re-run tests.
+   - **Hard circuit breaker:** Check `git diff --numstat HEAD` after each revision. If total churn exceeds `2.0 × R1_LOC`, or if the reviewer has not approved after **2 rounds**, STOP immediately and escalate the diff and remaining findings to me instead of continuing to loop.
+````
 
-```sh
-./cookbook/scripts/bounded-review-loop.sh \
-  --task "Implement the send-and-next hotkey with focused unit tests" \
-  --author-provider openai --author-model gpt-6-astra \
-  --reviewer-provider anthropic --reviewer-model claude-sonnet-5-5 \
-  --exec-cmd "./scripts/hg-exec $SANDBOX_ID .hourglass/receipts.db" \
-  --verify-cmd "node --test"
-```
+> **Sandboxed execution:** Add `--exec-cmd "<hourglass-wrapper>"` to keep all commands inside an `--egress none` [`hourglass`](https://github.com/windstreamai/hourglass) container with zero host credentials in the guest.
 
 ---
 
@@ -105,7 +98,7 @@ To run the entire loop inside an isolated [`hourglass`](https://github.com/winds
 
 - **Never put scope rules on the author alone.** A reviewer that does not share `AGENTS.md` and a P0/P1 severity bar will pull any author into multi-round bloat.
 - **Measure bloat ratio (`final_loc / round1_loc`), not just test pass rate.** All 8 matrix cells passed 6/6 tests—only diff churn and token accounting exposed a **12.39×** (`1.05M`-token) spiral.
-- **Enforce hard stops in the harness.** A 2-round cap plus a `2.0×` diff-churn circuit breaker turns scope control from a polite prompt suggestion into a deterministic guarantee.
+- **Enforce hard stops in the loop.** A 2-round cap plus a `2.0×` diff-churn circuit breaker turns scope control from a polite prompt suggestion into a deterministic guarantee.
 
 ---
 

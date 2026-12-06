@@ -1,6 +1,6 @@
 # The Chainsaw & The Lead: Multi-Model Code Simplification
 
-One of the biggest advantages of a stateless, multi-provider CLI like **`afc`** is that you are never locked into a single model’s temperament. You can pair a bold simplifier, a rigorous Lead Architect, and a decisive implementer in four shell commands—each receiving only the workspace, the previous artifact, and a bounded `exec` + `finish` loop.
+One of the biggest advantages of a stateless, multi-provider CLI like **`afc`** is that you are never locked into a single model’s temperament. Your coding agent can orchestrate a bold simplifier, a rigorous Lead Architect, and a decisive implementer in four clean `afc run` calls—each receiving only the workspace, the previous artifact, and a bounded `exec` + `finish` loop.
 
 ## The Inspiration
 
@@ -38,110 +38,51 @@ Handing **Fable** a bold concrete plan from **Neon** breaks the initial inertia�
 
 ---
 
-## Run It Step by Step
+## Tell Your Agent
 
-Start from a clean feature branch or worktree, with `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, and `OPENAI_API_KEY` configured (or loaded via [Varlock](varlock-secrets.md) / macOS Keychain):
-
-```bash
-REPO=/path/to/worktree
-TARGET="src/legacy_engine/"
-RUNS=/tmp/afc-chainsaw
-```
-
-### Stage 1 — Neon takes a chainsaw to it (plan only)
-
-```bash
-afc run \
-  --provider gemini --model gemini-4-neon \
-  --effort medium --retries 2 \
-  -C "$REPO" --output-dir "$RUNS" --yes -q \
-  "Inspect $TARGET. Do NOT edit source files. Write an aggressive simplification plan to .afc-plan-neon.md that deletes unnecessary indirection, wrapper layers, and boilerplate while preserving external behavior. List exact files to change and tests to run."
-```
-
-### Stage 2 — Fable acts as Lead Architect and sharpens the plan
-
-```bash
-afc run \
-  --provider anthropic --model claude-fable-5-2 \
-  --effort medium --retries 2 \
-  -C "$REPO" --output-dir "$RUNS" --yes -q \
-  "You are the Lead Architect. Inspect $TARGET alongside Neon's chainsaw simplification plan in .afc-plan-neon.md. Do NOT edit source files. Keep the bold structural simplification, catch any broken invariants or missed edge cases, improve the design where it can be cleaner, and write the final implementation spec for the builder to .afc-plan-lead.md."
-```
-
-*(If your Anthropic account does not have `claude-fable-5-2` enabled, substitute `--model claude-opus-5-5`.)*
-
-### Stage 3 — Astra implements the Lead's spec and verifies
-
-```bash
-afc run \
-  --provider openai --model gpt-6-astra \
-  --effort medium --retries 2 \
-  -C "$REPO" --output-dir "$RUNS" --yes -q \
-  "Implement the Lead Architect's specification in .afc-plan-lead.md against $TARGET. Keep changes focused on the spec, run the full build, lint, and test suite, and report exact verification output in finish. Remove temporary .afc-plan-*.md files only if requested."
-```
-
-### Stage 4 — Lead & Chainsaw final cross-check (read-only)
-
-```bash
-afc run \
-  --provider anthropic --model claude-fable-5-2 \
-  --effort medium --retries 2 \
-  -C "$REPO" --output-dir "$RUNS" --yes \
-  "As Lead Architect, review git diff against .afc-plan-lead.md. Do not edit any files. Verify invariants, edge cases, and test coverage; report actionable findings (P0/P1/P2) and an Approve / Request Changes verdict in finish."
-```
-
----
-
-## Ready-to-Run Script
-
-Use [`scripts/chainsaw-and-lead.sh`](scripts/chainsaw-and-lead.sh) to run all four stages in one command:
-
-```bash
-./cookbook/scripts/chainsaw-and-lead.sh /path/to/worktree "src/legacy_engine/"
-```
-
-Run it inside a container while keeping all three provider API keys strictly on the host via `--exec-cmd`:
-
-```bash
-AFC_EXEC_CMD="docker exec -i devbox /bin/bash -c" \
-  ./cookbook/scripts/chainsaw-and-lead.sh /path/to/worktree "src/legacy_engine/"
-```
-
-Override models or effort with environment variables:
-
-```bash
-CHAINSAW_MODEL=gemini-4-neon \
-LEAD_MODEL=claude-opus-5-5 \
-BUILDER_MODEL=gpt-6-astra \
-EFFORT=high \
-  ./cookbook/scripts/chainsaw-and-lead.sh /path/to/worktree "src/legacy_engine/"
-```
-
----
-
-## Give This Pattern to a Supervising Agent
-
-Paste this snippet into an orchestrator prompt or `AGENTS.md`:
+Paste these instructions into your coding agent (or `AGENTS.md`) and point `<TARGET>` at the over-abstracted module or directory you want simplified:
 
 ````markdown
-When asked to simplify complex or over-abstracted code, run the 3-model `afc` pipeline in a clean worktree:
-1. Run `afc run --provider gemini --model gemini-4-neon --yes -q` (plan only) to write an aggressive chainsaw simplification plan to `.afc-plan-neon.md`.
-2. Run `afc run --provider anthropic --model claude-fable-5-2 --yes -q` as Lead Architect to critique and elevate `.afc-plan-neon.md` into `.afc-plan-lead.md`.
-3. Run `afc run --provider openai --model gpt-6-astra --yes -q` to implement `.afc-plan-lead.md` and run the full test/lint suite.
-4. Run a read-only `afc run` review with the Lead model on `git diff`, then delete `.afc-plan-*.md` once approved.
+Run the 3-model "Chainsaw & Lead" simplification pipeline on `<TARGET>` using `afc` in a clean feature branch or worktree (saving receipts under `.afc-chainsaw/`):
+
+1. **Stage 1 — The Chainsaw (plan only):** Run `afc run --provider gemini --model gemini-4-neon --effort medium --retries 2 --output-dir .afc-chainsaw --yes -q` instructing it NOT to edit source files and to write an aggressive simplification plan to `.afc-plan-neon.md` deleting unnecessary indirection, wrapper layers, and boilerplate while preserving external behavior.
+2. **Stage 2 — The Lead Architect (sharpen plan):** Run `afc run --provider anthropic --model claude-fable-5-2 --effort medium --retries 2 --output-dir .afc-chainsaw --yes -q` (or `claude-opus-5-5`) as Lead Architect to inspect `<TARGET>` alongside `.afc-plan-neon.md`, preserve the bold simplification, catch any broken invariants or edge cases, and write the final implementation spec to `.afc-plan-lead.md`.
+3. **Stage 3 — The Builder (implement & verify):** Run `afc run --provider openai --model gpt-6-astra --effort medium --retries 2 --output-dir .afc-chainsaw --yes -q` to implement `.afc-plan-lead.md` against `<TARGET>` and run the full build, lint, and test suite.
+4. **Stage 4 — Lead final review (read-only):** Run a read-only `afc run` with the Lead model on `git diff` against `.afc-plan-lead.md` for P0/P1 invariants and regressions. Fix any P0/P1 findings, remove temporary `.afc-plan-*.md` files once approved, and report before/after line counts and test results.
 ````
 
 ---
 
-## Inspecting Every Stage Afterward
+## Under the Hood (`afc` Commands)
 
-Every stage writes a redacted `<run_id>.json` snapshot and `<run_id>.events.jsonl` log into `$RUNS`, including exact model receipts, token usage, and charter SHA-256 provenance:
+Here are the exact four `afc` invocations your agent runs:
 
 ```bash
-for f in /tmp/afc-chainsaw/*.json; do
-  echo "=== $(basename "$f") ==="
-  afc inspect "$f" -q
-done
+# Stage 1 — Neon writes the chainsaw plan (no source edits)
+afc run --provider gemini --model gemini-4-neon --effort medium --retries 2 \
+  -C "$REPO" --output-dir /tmp/afc-chainsaw --yes -q \
+  "Inspect $TARGET. Do NOT edit source files. Write an aggressive simplification plan to .afc-plan-neon.md deleting unnecessary indirection and boilerplate while preserving external behavior."
+
+# Stage 2 — Fable (Lead Architect) sharpens the plan
+afc run --provider anthropic --model claude-fable-5-2 --effort medium --retries 2 \
+  -C "$REPO" --output-dir /tmp/afc-chainsaw --yes -q \
+  "You are the Lead Architect. Inspect $TARGET alongside .afc-plan-neon.md. Do NOT edit source files. Keep the bold simplification, catch broken invariants or edge cases, and write the final spec to .afc-plan-lead.md."
+
+# Stage 3 — Astra implements and verifies
+afc run --provider openai --model gpt-6-astra --effort medium --retries 2 \
+  -C "$REPO" --output-dir /tmp/afc-chainsaw --yes -q \
+  "Implement .afc-plan-lead.md against $TARGET, run the full build/lint/test suite, and report exact verification output in finish."
+
+# Stage 4 — Lead read-only cross-check
+afc run --provider anthropic --model claude-fable-5-2 --effort medium --retries 2 \
+  -C "$REPO" --output-dir /tmp/afc-chainsaw --yes \
+  "As Lead Architect, review git diff against .afc-plan-lead.md. Do not edit files. Report P0/P1 findings and Approve or Request Changes in finish."
+```
+
+Inspect every stage’s redacted receipt, token usage, and charter provenance afterward:
+
+```bash
+for f in /tmp/afc-chainsaw/*.json; do afc inspect "$f" -q; done
 ```
 
 ---
