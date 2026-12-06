@@ -12,13 +12,24 @@ Unbounded reviewers pull any author into multi-round diff bloat—even when `AGE
   </a>
 </p>
 
+## Reference: `afc` Pattern
+
+```bash
+afc run --provider openai --model gpt-6-astra --effort medium --yes -q "Implement <TASK> minimally per AGENTS.md"
+afc run --provider anthropic --model claude-sonnet-5-5 --effort medium --yes "Read-only P0/P1 review of git diff HEAD against AGENTS.md (max 2 rounds, 2x LOC cap)"
+```
+
 ## Tell Your Agent
 
 ```text
-Implement <TASK> minimally per `AGENTS.md`, then use `afc` to run a read-only P0/P1-only review with `claude-sonnet-5-5` (or `claude-opus-5-5` / `gpt-6.1-sol`) in this same working directory so it shares `AGENTS.md`. Only fix real P0/P1 defects—cap at 2 review rounds or 2x baseline diff churn, and bring any unresolved tension to me instead of expanding scope.
+Implement <TASK> minimally per `AGENTS.md`, then use `afc` to run a read-only
+P0/P1-only review with `claude-sonnet-5-5` (or `claude-opus-5-5` / `gpt-6.1-sol`) in
+this same working directory so it shares `AGENTS.md`. Only fix real P0/P1
+defects—cap at 2 review rounds or 2x baseline diff churn, and bring any unresolved
+tension to me instead of expanding scope.
 ```
 
-## Follow-On Discussion
+## Explore more with AFC
 
 - **Tighten the scope fence:** *"List the unrelated modules that must stay untouched in `AGENTS.md` before starting."*
 - **Compare reviewers:** *"Re-run the review with `gpt-6.1-sol` instead of `gpt-6.2-sol` and compare findings."*

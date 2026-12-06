@@ -1,0 +1,1328 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 684" width="1280" height="684" role="img" aria-label="afc · Multi-Model Design Panel (Parallel Read-Only Audit)">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#f7f4ef"/><stop offset="100%" stop-color="#e9eaec"/></linearGradient></defs>
+<style>
+text { font-family: 'Iosevka', 'Fragment Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 14.5px; white-space: pre; }
+@keyframes prog { 0% { transform: scaleX(0.01); } 100% { transform: scaleX(1); } }
+.prog { transform-origin: 40px 652px; animation: prog 21.19s linear infinite; }
+@keyframes curPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.32; } }
+.cur-pulse { animation: curPulse 0.95s ease-in-out infinite; }
+@keyframes kf0 { 0%, 1.982% { opacity: 1; } 2.002%, 100% { opacity: 0; } }
+.f0 { opacity: 0; animation: kf0 21.19s linear infinite; }
+@keyframes kf1 { 0%, 1.962% { opacity: 0; } 1.982%, 19.099% { opacity: 1; } 19.119%, 100% { opacity: 0; } }
+.f1 { opacity: 0; animation: kf1 21.19s linear infinite; }
+@keyframes tw1 { 0%, 1.982% { transform: translateX(0px); animation-timing-function: steps(95, end); } 19.099%, 100% { transform: translateX(950px); } }
+.tw1 { animation: tw1 21.19s linear infinite; }
+@keyframes kf2 { 0%, 19.079% { opacity: 0; } 19.099%, 21.080% { opacity: 1; } 21.100%, 100% { opacity: 0; } }
+.f2 { opacity: 0; animation: kf2 21.19s linear infinite; }
+@keyframes hp2 { 0%, 19.099% { opacity: 0; transform: translateY(6px); animation-timing-function: ease-out; } 19.618%, 20.609% { opacity: 1; transform: translateY(0px); } 21.080%, 100% { opacity: 0; transform: translateY(-2px); } }
+.hp2 { animation: hp2 21.19s linear infinite; }
+@keyframes kf3 { 0%, 21.060% { opacity: 0; } 21.080%, 38.198% { opacity: 1; } 38.218%, 100% { opacity: 0; } }
+.f3 { opacity: 0; animation: kf3 21.19s linear infinite; }
+@keyframes tw3 { 0%, 21.080% { transform: translateX(0px); animation-timing-function: steps(95, end); } 38.198%, 100% { transform: translateX(950px); } }
+.tw3 { animation: tw3 21.19s linear infinite; }
+@keyframes kf4 { 0%, 38.178% { opacity: 0; } 38.198%, 40.179% { opacity: 1; } 40.199%, 100% { opacity: 0; } }
+.f4 { opacity: 0; animation: kf4 21.19s linear infinite; }
+@keyframes hp4 { 0%, 38.198% { opacity: 0; transform: translateY(6px); animation-timing-function: ease-out; } 38.717%, 39.707% { opacity: 1; transform: translateY(0px); } 40.179%, 100% { opacity: 0; transform: translateY(-2px); } }
+.hp4 { animation: hp4 21.19s linear infinite; }
+@keyframes kf5 { 0%, 40.159% { opacity: 0; } 40.179%, 57.919% { opacity: 1; } 57.939%, 100% { opacity: 0; } }
+.f5 { opacity: 0; animation: kf5 21.19s linear infinite; }
+@keyframes tw5 { 0%, 40.179% { transform: translateX(0px); animation-timing-function: steps(99, end); } 57.919%, 100% { transform: translateX(990px); } }
+.tw5 { animation: tw5 21.19s linear infinite; }
+@keyframes kf6 { 0%, 57.899% { opacity: 0; } 57.919%, 59.901% { opacity: 1; } 59.921%, 100% { opacity: 0; } }
+.f6 { opacity: 0; animation: kf6 21.19s linear infinite; }
+@keyframes hp6 { 0%, 57.919% { opacity: 0; transform: translateY(6px); animation-timing-function: ease-out; } 58.438%, 59.429% { opacity: 1; transform: translateY(0px); } 59.901%, 100% { opacity: 0; transform: translateY(-2px); } }
+.hp6 { animation: hp6 21.19s linear infinite; }
+@keyframes kf7 { 0%, 59.881% { opacity: 0; } 59.901%, 60.925% { opacity: 1; } 60.945%, 100% { opacity: 0; } }
+.f7 { opacity: 0; animation: kf7 21.19s linear infinite; }
+@keyframes tw7 { 0%, 59.901% { transform: translateX(0px); animation-timing-function: steps(4, end); } 60.925%, 100% { transform: translateX(40px); } }
+.tw7 { animation: tw7 21.19s linear infinite; }
+@keyframes kf8 { 0%, 60.905% { opacity: 0; } 60.925%, 62.906% { opacity: 1; } 62.926%, 100% { opacity: 0; } }
+.f8 { opacity: 0; animation: kf8 21.19s linear infinite; }
+@keyframes hp8 { 0%, 60.925% { opacity: 0; transform: translateY(6px); animation-timing-function: ease-out; } 61.444%, 62.435% { opacity: 1; transform: translateY(0px); } 62.906%, 100% { opacity: 0; transform: translateY(-2px); } }
+.hp8 { animation: hp8 21.19s linear infinite; }
+@keyframes kf9 { 0%, 62.886% { opacity: 0; } 62.906%, 66.940% { opacity: 1; } 66.960%, 100% { opacity: 0; } }
+.f9 { opacity: 0; animation: kf9 21.19s linear infinite; }
+@keyframes kf10 { 0%, 66.681% { opacity: 0; } 66.940%, 67.648% { opacity: 1; } 67.668%, 100% { opacity: 0; } }
+.f10 { opacity: 0; animation: kf10 21.19s linear infinite; }
+@keyframes kf11 { 0%, 67.389% { opacity: 0; } 67.648%, 68.356% { opacity: 1; } 68.376%, 100% { opacity: 0; } }
+.f11 { opacity: 0; animation: kf11 21.19s linear infinite; }
+@keyframes kf12 { 0%, 68.096% { opacity: 0; } 68.356%, 69.063% { opacity: 1; } 69.083%, 100% { opacity: 0; } }
+.f12 { opacity: 0; animation: kf12 21.19s linear infinite; }
+@keyframes kf13 { 0%, 68.804% { opacity: 0; } 69.063%, 69.512% { opacity: 1; } 69.532%, 100% { opacity: 0; } }
+.f13 { opacity: 0; animation: kf13 21.19s linear infinite; }
+@keyframes kf14 { 0%, 69.492% { opacity: 0; } 69.512%, 76.117% { opacity: 1; } 76.137%, 100% { opacity: 0; } }
+.f14 { opacity: 0; animation: kf14 21.19s linear infinite; }
+@keyframes kf15 { 0%, 76.097% { opacity: 0; } 76.117%, 81.033% { opacity: 1; } 81.053%, 100% { opacity: 0; } }
+.f15 { opacity: 0; animation: kf15 21.19s linear infinite; }
+@keyframes tw15 { 0%, 76.117% { transform: translateX(0px); animation-timing-function: steps(29, end); } 81.033%, 100% { transform: translateX(290px); } }
+.tw15 { animation: tw15 21.19s linear infinite; }
+@keyframes kf16 { 0%, 81.013% { opacity: 0; } 81.033%, 83.274% { opacity: 1; } 83.294%, 100% { opacity: 0; } }
+.f16 { opacity: 0; animation: kf16 21.19s linear infinite; }
+@keyframes hp16 { 0%, 81.033% { opacity: 0; transform: translateY(6px); animation-timing-function: ease-out; } 81.552%, 82.543% { opacity: 1; transform: translateY(0px); } 83.015%, 100% { opacity: 0; transform: translateY(-2px); } }
+.hp16 { animation: hp16 21.19s linear infinite; }
+@keyframes kf17 { 0%, 83.015% { opacity: 0; } 83.274%, 83.982% { opacity: 1; } 84.002%, 100% { opacity: 0; } }
+.f17 { opacity: 0; animation: kf17 21.19s linear infinite; }
+@keyframes kf18 { 0%, 83.723% { opacity: 0; } 83.982%, 84.690% { opacity: 1; } 84.710%, 100% { opacity: 0; } }
+.f18 { opacity: 0; animation: kf18 21.19s linear infinite; }
+@keyframes kf19 { 0%, 84.430% { opacity: 0; } 84.690%, 85.397% { opacity: 1; } 85.417%, 100% { opacity: 0; } }
+.f19 { opacity: 0; animation: kf19 21.19s linear infinite; }
+@keyframes kf20 { 0%, 85.138% { opacity: 0; } 85.397%, 86.105% { opacity: 1; } 86.125%, 100% { opacity: 0; } }
+.f20 { opacity: 0; animation: kf20 21.19s linear infinite; }
+@keyframes kf21 { 0%, 85.846% { opacity: 0; } 86.105%, 86.813% { opacity: 1; } 86.833%, 100% { opacity: 0; } }
+.f21 { opacity: 0; animation: kf21 21.19s linear infinite; }
+@keyframes kf22 { 0%, 86.553% { opacity: 0; } 86.813%, 87.521% { opacity: 1; } 87.541%, 100% { opacity: 0; } }
+.f22 { opacity: 0; animation: kf22 21.19s linear infinite; }
+@keyframes kf23 { 0%, 87.261% { opacity: 0; } 87.521%, 88.228% { opacity: 1; } 88.248%, 100% { opacity: 0; } }
+.f23 { opacity: 0; animation: kf23 21.19s linear infinite; }
+@keyframes kf24 { 0%, 87.969% { opacity: 0; } 88.228%, 88.677% { opacity: 1; } 88.697%, 100% { opacity: 0; } }
+.f24 { opacity: 0; animation: kf24 21.19s linear infinite; }
+@keyframes kf25 { 0%, 88.657% { opacity: 0; } 88.677%, 100% { opacity: 1; } }
+.f25 { opacity: 0; animation: kf25 21.19s linear infinite; }
+</style>
+<rect width="1280" height="684" rx="16" fill="url(#bg)"/>
+<rect x="20" y="20" width="1240" height="644" rx="12" fill="#ffffff" stroke="#d6d8db" stroke-width="1.5"/>
+<path d="M 20 32 Q 20 20 32 20 L 1248 20 Q 1260 20 1260 32 L 1260 56 L 20 56 Z" fill="#f6f7f8"/>
+<line x1="20" y1="56" x2="1260" y2="56" stroke="#d6d8db"/>
+<circle cx="40" cy="38" r="6" fill="#e56b6b"/><circle cx="60" cy="38" r="6" fill="#e5b567"/><circle cx="80" cy="38" r="6" fill="#3a9b63"/>
+<text x="640" y="43" text-anchor="middle" fill="#788ca1" font-weight="600">afc · Multi-Model Design Panel (Parallel Read-Only Audit)</text>
+<g transform="translate(1131.0 27.2) scale(0.6000)" fill="#306491" fill-rule="evenodd"><path d="M 105.588 12.095 C 106.643 12.095 107.56 12.242 108.339 12.536 C 109.135 12.831 109.828 13.236 110.416 13.756 C 111.016 14.29 111.533 14.911 111.947 15.599 C 112.19 15.979 112.284 16.344 112.232 16.689 C 112.198 17.019 112.033 17.278 111.739 17.468 C 111.411 17.675 111.056 17.718 110.676 17.598 C 110.314 17.492 110.007 17.25 109.818 16.923 C 109.559 16.443 109.216 16.013 108.807 15.652 C 108.395 15.298 107.919 15.025 107.405 14.847 C 106.869 14.639 106.237 14.535 105.51 14.535 C 104.23 14.518 103.157 14.76 102.292 15.262 C 101.427 15.746 100.994 16.499 100.994 17.52 C 100.994 18.039 101.123 18.541 101.383 19.026 C 101.66 19.493 102.153 19.899 102.862 20.246 C 103.589 20.591 104.628 20.834 105.978 20.972 C 108.037 21.179 109.637 21.811 110.779 22.866 C 111.939 23.905 112.519 25.281 112.519 26.994 C 112.518 27.98 112.311 28.837 111.896 29.564 C 111.496 30.293 110.936 30.923 110.26 31.407 C 109.553 31.907 108.761 32.276 107.924 32.497 C 107.045 32.741 106.137 32.863 105.225 32.86 C 104.148 32.865 103.077 32.69 102.058 32.341 C 101.102 32.021 100.213 31.529 99.436 30.887 C 98.692 30.264 98.146 29.546 97.801 28.733 C 97.628 28.369 97.628 28.033 97.801 27.721 C 97.991 27.41 98.303 27.21 98.735 27.123 C 99.047 27.054 99.35 27.107 99.644 27.279 C 99.955 27.435 100.189 27.677 100.345 28.006 C 100.552 28.439 100.89 28.837 101.357 29.2 C 101.842 29.564 102.421 29.857 103.096 30.082 C 103.783 30.309 104.502 30.423 105.225 30.42 C 106.055 30.42 106.817 30.29 107.509 30.03 C 108.218 29.77 108.789 29.399 109.222 28.914 C 109.654 28.412 109.871 27.798 109.871 27.071 C 109.871 26.154 109.507 25.332 108.78 24.606 C 108.071 23.879 106.894 23.429 105.251 23.256 C 103.105 23.048 101.418 22.417 100.189 21.361 C 98.961 20.306 98.347 18.999 98.347 17.441 C 98.347 16.3 98.667 15.331 99.307 14.535 C 99.947 13.739 100.812 13.133 101.902 12.718 C 103.01 12.303 104.238 12.095 105.588 12.095 Z M 89.076 12.328 C 89.474 12.328 89.795 12.45 90.037 12.693 C 90.279 12.935 90.4 13.255 90.4 13.653 L 90.4 25.488 C 90.4 26.855 90.08 28.084 89.44 29.174 C 88.834 30.247 87.957 31.142 86.897 31.77 C 85.824 32.393 84.612 32.704 83.263 32.704 C 81.913 32.704 80.693 32.393 79.603 31.77 C 78.539 31.139 77.654 30.245 77.033 29.174 C 76.41 28.084 76.099 26.855 76.099 25.488 C 76.099 24.122 76.384 22.901 76.955 21.828 C 77.543 20.738 78.339 19.882 79.343 19.259 C 80.346 18.619 81.48 18.299 82.743 18.299 C 83.764 18.299 84.707 18.515 85.573 18.948 C 86.419 19.348 87.164 19.933 87.753 20.66 L 87.753 13.652 C 87.753 13.255 87.874 12.935 88.116 12.692 C 88.376 12.45 88.696 12.328 89.076 12.328 Z M 140.787 18.299 C 142.137 18.299 143.297 18.602 144.266 19.207 C 145.231 19.791 145.999 20.65 146.472 21.673 C 146.991 22.711 147.25 23.913 147.25 25.281 C 147.25 25.609 147.138 25.887 146.913 26.111 C 146.688 26.319 146.403 26.423 146.057 26.423 L 136.188 26.423 C 136.411 27.861 137.285 29.115 138.556 29.823 C 139.317 30.256 140.191 30.472 141.177 30.472 C 141.734 30.468 142.287 30.372 142.812 30.187 C 143.383 29.979 143.841 29.745 144.188 29.486 C 144.426 29.303 144.718 29.202 145.019 29.2 C 145.33 29.183 145.598 29.27 145.823 29.46 C 146.117 29.72 146.273 30.005 146.29 30.317 C 146.307 30.628 146.169 30.897 145.875 31.121 C 145.287 31.588 144.551 31.969 143.669 32.263 C 142.804 32.557 141.973 32.704 141.177 32.704 C 139.741 32.704 138.46 32.402 137.335 31.796 C 136.251 31.196 135.347 30.318 134.714 29.252 C 134.091 28.162 133.779 26.916 133.779 25.515 C 133.779 24.095 134.074 22.849 134.662 21.777 C 135.241 20.715 136.103 19.835 137.153 19.234 C 138.209 18.611 139.42 18.299 140.787 18.299 Z M 155.691 18.299 C 157.041 18.299 158.252 18.619 159.325 19.259 C 160.388 19.872 161.267 20.76 161.869 21.829 C 162.469 22.85 162.789 23.995 162.826 25.26 L 162.83 25.515 L 162.83 31.303 C 162.83 31.683 162.7 32.003 162.44 32.263 C 162.198 32.505 161.887 32.626 161.506 32.626 C 161.125 32.626 160.805 32.506 160.546 32.263 C 160.304 32.003 160.173 31.658 160.183 31.303 L 160.183 30.337 C 159.727 30.898 159.183 31.382 158.573 31.77 C 157.57 32.393 156.436 32.704 155.173 32.704 C 153.91 32.704 152.776 32.393 151.772 31.77 C 150.77 31.131 149.948 30.246 149.385 29.2 C 148.814 28.11 148.528 26.882 148.528 25.515 C 148.528 24.148 148.839 22.919 149.462 21.828 C 150.079 20.761 150.965 19.876 152.032 19.259 C 153.122 18.619 154.342 18.299 155.691 18.299 Z M 67.706 18.273 C 68.9 18.273 69.965 18.532 70.899 19.051 C 71.851 19.553 72.594 20.297 73.131 21.283 C 73.685 22.27 73.961 23.481 73.961 24.917 L 73.961 31.303 C 73.961 31.683 73.831 32.003 73.572 32.263 C 73.33 32.505 73.018 32.626 72.638 32.626 C 72.258 32.626 71.938 32.506 71.678 32.263 C 71.435 32.003 71.305 31.658 71.314 31.303 L 71.314 24.917 C 71.314 23.931 71.133 23.126 70.77 22.503 C 70.431 21.903 69.914 21.422 69.29 21.128 C 68.684 20.817 67.983 20.66 67.187 20.66 C 66.461 20.66 65.803 20.808 65.215 21.102 C 64.653 21.373 64.17 21.785 63.813 22.296 C 63.467 22.781 63.294 23.343 63.293 23.983 L 63.293 31.303 C 63.293 31.683 63.173 32.003 62.931 32.263 C 62.689 32.505 62.368 32.626 61.971 32.626 C 61.615 32.636 61.27 32.506 61.01 32.263 C 60.768 32.003 60.637 31.658 60.647 31.303 L 60.647 19.726 C 60.647 19.328 60.767 19.008 61.01 18.766 C 61.27 18.524 61.59 18.403 61.97 18.403 C 62.368 18.403 62.688 18.523 62.93 18.766 C 63.173 19.008 63.294 19.328 63.294 19.726 L 63.294 20.006 C 63.68 19.626 64.12 19.298 64.618 19.026 C 65.535 18.524 66.564 18.273 67.706 18.273 Z M 179.965 18.273 C 180.951 18.273 181.825 18.489 182.586 18.921 C 183.347 19.354 183.936 19.994 184.352 20.842 C 184.784 21.672 185 22.685 185 23.879 L 185 31.303 C 185 31.683 184.879 32.003 184.637 32.263 C 184.394 32.505 184.074 32.626 183.676 32.626 C 183.295 32.626 182.975 32.506 182.716 32.263 C 182.474 32.003 182.343 31.658 182.353 31.303 L 182.353 23.879 C 182.353 22.789 182.084 21.984 181.548 21.465 C 181.011 20.929 180.31 20.66 179.445 20.66 C 178.546 20.66 177.801 20.972 177.213 21.595 C 176.642 22.218 176.357 23.014 176.356 23.983 L 176.356 31.303 C 176.356 31.683 176.235 32.003 175.993 32.263 C 175.751 32.505 175.431 32.626 175.033 32.626 C 174.653 32.626 174.332 32.506 174.072 32.263 C 173.83 32.003 173.699 31.658 173.709 31.303 L 173.709 23.879 C 173.709 22.789 173.441 21.984 172.904 21.465 C 172.368 20.929 171.667 20.66 170.802 20.66 C 169.902 20.66 169.158 20.972 168.569 21.595 C 168.055 22.14 167.765 22.818 167.701 23.628 L 167.688 23.983 L 167.688 31.303 C 167.687 31.683 167.566 32.003 167.324 32.263 C 167.082 32.505 166.761 32.626 166.363 32.626 C 165.983 32.626 165.663 32.506 165.403 32.263 C 165.161 32.003 165.03 31.658 165.04 31.303 L 165.04 19.753 C 165.04 19.354 165.161 19.034 165.403 18.793 C 165.663 18.55 165.983 18.428 166.363 18.428 C 166.761 18.428 167.082 18.55 167.324 18.792 C 167.558 19.026 167.678 19.333 167.686 19.713 C 167.959 19.443 168.261 19.203 168.596 18.999 C 169.392 18.515 170.3 18.273 171.321 18.273 C 172.307 18.273 173.181 18.489 173.942 18.921 C 174.536 19.259 175.038 19.737 175.406 20.313 C 175.83 19.777 176.357 19.331 176.954 18.999 C 177.837 18.515 178.84 18.273 179.965 18.273 Z M 51.953 12.328 C 52.437 12.328 52.749 12.519 52.888 12.9 C 53.026 13.263 53.026 13.696 52.888 14.197 L 47.67 31.51 C 47.561 31.821 47.373 32.098 47.125 32.315 C 46.9 32.505 46.632 32.601 46.32 32.601 C 45.992 32.601 45.706 32.497 45.464 32.289 C 45.24 32.083 45.071 31.824 44.971 31.536 L 41.1 16.586 L 37.185 31.51 C 37.076 31.821 36.888 32.098 36.64 32.315 C 36.415 32.505 36.129 32.607 35.835 32.601 C 35.533 32.604 35.24 32.503 35.004 32.315 C 34.755 32.115 34.574 31.843 34.485 31.536 L 29.268 14.198 C 29.095 13.627 29.104 13.177 29.294 12.848 C 29.502 12.502 29.83 12.328 30.28 12.328 C 30.574 12.328 30.843 12.415 31.085 12.588 C 31.327 12.744 31.5 12.995 31.603 13.341 L 35.851 28.145 L 39.781 13.497 C 39.85 13.237 40.005 13.021 40.247 12.847 C 40.489 12.675 40.767 12.588 41.078 12.588 C 41.355 12.588 41.614 12.666 41.856 12.822 C 42.116 12.96 42.28 13.177 42.35 13.471 L 46.328 28.241 L 50.63 13.211 C 50.803 12.623 51.244 12.328 51.953 12.328 Z M 116.995 13.886 C 117.376 13.886 117.687 14.007 117.93 14.249 C 118.172 14.491 118.293 14.803 118.293 15.184 L 118.293 18.922 L 120.499 18.922 C 120.862 18.922 121.157 19.025 121.382 19.232 C 121.607 19.44 121.719 19.718 121.719 20.064 C 121.719 20.375 121.607 20.634 121.382 20.842 C 121.157 21.05 120.862 21.154 120.499 21.154 L 118.293 21.154 L 118.293 27.564 C 118.293 28.257 118.483 28.837 118.863 29.304 C 119.244 29.771 119.712 30.005 120.266 30.005 L 121.147 30.005 C 121.459 30.005 121.719 30.126 121.927 30.368 C 122.152 30.611 122.264 30.922 122.264 31.303 C 122.264 31.683 122.116 31.995 121.822 32.237 C 121.545 32.479 121.182 32.601 120.732 32.601 L 120.266 32.601 C 119.401 32.601 118.622 32.384 117.93 31.951 C 117.235 31.499 116.671 30.873 116.294 30.135 C 115.896 29.374 115.697 28.516 115.697 27.565 L 115.697 21.153 L 114.503 21.153 C 114.14 21.153 113.845 21.05 113.62 20.842 C 113.4 20.644 113.276 20.36 113.283 20.064 C 113.283 19.718 113.395 19.44 113.62 19.233 C 113.845 19.025 114.14 18.923 114.503 18.923 L 115.697 18.923 L 115.697 15.183 C 115.697 14.803 115.818 14.492 116.061 14.249 C 116.303 14.007 116.615 13.886 116.995 13.886 Z M 55.945 18.403 C 56.343 18.403 56.664 18.523 56.906 18.766 C 57.148 19.008 57.27 19.328 57.27 19.726 L 57.27 31.276 C 57.27 31.657 57.148 31.977 56.906 32.236 C 56.664 32.479 56.343 32.6 55.946 32.6 C 55.591 32.61 55.246 32.479 54.986 32.236 C 54.743 31.976 54.613 31.631 54.622 31.276 L 54.622 19.726 C 54.622 19.328 54.743 19.008 54.985 18.766 C 55.245 18.524 55.565 18.403 55.945 18.403 Z M 131.177 18.246 C 132.215 18.246 132.985 18.42 133.486 18.766 C 134.005 19.095 134.204 19.492 134.083 19.959 C 134.044 20.178 133.935 20.379 133.772 20.531 C 133.632 20.653 133.462 20.733 133.279 20.764 C 133.072 20.798 132.86 20.789 132.656 20.738 C 131.549 20.514 130.553 20.496 129.671 20.687 C 128.789 20.877 128.087 21.231 127.568 21.75 C 127.067 22.27 126.816 22.927 126.815 23.723 L 126.815 31.302 C 126.815 31.717 126.703 32.038 126.479 32.262 C 126.271 32.488 125.95 32.6 125.518 32.6 C 125.102 32.6 124.783 32.496 124.558 32.288 C 124.333 32.063 124.22 31.734 124.22 31.302 L 124.22 19.7 C 124.22 19.285 124.333 18.964 124.558 18.74 C 124.782 18.515 125.103 18.403 125.518 18.403 C 125.95 18.403 126.271 18.515 126.479 18.74 C 126.703 18.947 126.815 19.268 126.815 19.7 L 126.815 20.183 C 127.92 18.936 129.511 18.23 131.177 18.247 Z M 9.292 0.004 C 9.778 -0.019 13.208 -0.054 16.422 3.314 C 16.833 3.745 16.817 4.426 16.386 4.837 C 15.955 5.248 15.274 5.232 14.863 4.801 C 12.207 2.018 9.51 2.149 9.396 2.156 L 9.354 2.158 L 9.322 2.158 C 5.371 2.158 2.157 5.371 2.157 9.321 C 2.157 13.27 5.373 16.484 9.324 16.484 C 10.874 16.484 12.333 15.979 13.525 15.115 C 12.554 13.876 11.493 12.71 10.35 11.626 C 9.569 11.972 8.666 11.9 7.95 11.435 C 7.234 10.97 6.801 10.174 6.8 9.32 C 6.838 7.953 7.958 6.865 9.325 6.865 C 10.692 6.865 11.812 7.953 11.85 9.32 C 11.85 9.55 11.817 9.772 11.76 9.982 C 12.953 11.099 14.063 12.303 15.081 13.582 C 15.704 12.748 16.136 11.786 16.346 10.766 C 16.403 10.486 16.569 10.24 16.808 10.083 C 17.046 9.926 17.337 9.87 17.617 9.928 C 18.199 10.046 18.577 10.615 18.457 11.198 C 18.14 12.74 17.435 14.175 16.408 15.368 C 17.922 17.547 19.401 20.216 20.457 23.358 L 20.457 23.356 C 21.46 26.334 21.971 29.456 21.97 32.599 L 19.814 32.599 C 19.814 29.685 19.342 26.806 18.414 24.041 C 17.475 21.25 16.158 18.841 14.797 16.85 C 13.207 18.011 11.29 18.637 9.322 18.638 C 4.182 18.638 0 14.448 0 9.32 C 0 4.192 4.166 0.022 9.292 0.004 Z M 83.262 20.635 C 82.43 20.626 81.611 20.85 80.9 21.283 C 80.207 21.7 79.635 22.29 79.24 22.996 C 78.841 23.723 78.643 24.554 78.643 25.488 C 78.643 26.406 78.841 27.237 79.239 27.981 C 79.632 28.702 80.204 29.309 80.9 29.745 C 81.617 30.162 82.434 30.378 83.263 30.368 C 84.145 30.368 84.932 30.161 85.624 29.745 C 86.316 29.313 86.881 28.704 87.26 27.981 C 87.658 27.237 87.856 26.406 87.856 25.488 C 87.856 24.554 87.658 23.723 87.26 22.996 C 86.879 22.288 86.314 21.696 85.624 21.283 C 84.932 20.851 84.144 20.635 83.263 20.635 Z M 155.691 20.635 C 154.859 20.626 154.041 20.851 153.33 21.283 C 152.631 21.705 152.058 22.306 151.669 23.023 C 151.271 23.749 151.071 24.58 151.071 25.515 C 151.071 26.432 151.271 27.262 151.669 28.006 C 152.068 28.716 152.639 29.315 153.33 29.746 C 154.046 30.163 154.862 30.378 155.691 30.368 C 156.574 30.368 157.362 30.161 158.054 29.745 C 158.741 29.318 159.305 28.718 159.689 28.006 C 160.087 27.262 160.286 26.432 160.286 25.515 C 160.286 24.581 160.087 23.749 159.689 23.023 C 159.315 22.304 158.749 21.701 158.054 21.283 C 157.362 20.851 156.574 20.635 155.691 20.635 Z M 140.787 20.53 C 139.801 20.53 138.953 20.747 138.244 21.18 C 137.554 21.611 137.003 22.232 136.66 22.97 C 136.45 23.407 136.302 23.87 136.219 24.347 L 144.858 24.347 C 144.79 23.798 144.634 23.263 144.396 22.763 C 144.09 22.098 143.605 21.532 142.994 21.128 C 142.389 20.73 141.652 20.53 140.787 20.53 Z M 55.729 13.386 C 56.211 13.373 56.661 13.622 56.906 14.037 C 57.151 14.452 57.151 14.967 56.906 15.382 C 56.661 15.797 56.211 16.046 55.729 16.033 C 55.012 16.013 54.441 15.427 54.441 14.71 C 54.441 13.992 55.012 13.406 55.729 13.386 Z M 33.709 1.296 C 34.44 1.296 35.032 1.888 35.032 2.619 C 35.032 3.35 34.44 3.942 33.709 3.942 C 32.978 3.942 32.386 3.349 32.386 2.619 C 32.386 1.888 32.978 1.295 33.709 1.295 Z M 27.878 0 C 28.609 0 29.201 0.592 29.202 1.323 C 29.202 2.053 28.61 2.646 27.879 2.646 C 27.148 2.646 26.556 2.054 26.556 1.323 C 26.556 0.592 27.148 0 27.879 0 Z"/><path transform="translate(20 5)" d="M 1.322 2.646 C 2.053 2.646 2.645 2.054 2.646 1.323 C 2.646 0.593 2.054 0 1.323 0 C 0.592 0 0 0.592 0 1.323 C 0 2.054 0.592 2.646 1.323 2.646 Z"/></g>
+<svg x="22" y="57" width="1236" height="605" viewBox="22 57 1236 605">
+<g class="f0">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<rect class="cur-pulse" x="160" y="70" width="10" height="19" rx="1.5" fill="#306491"/>
+</g>
+<g class="f1">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<g class="tw1"><rect x="160" y="68" width="970" height="22" fill="#ffffff"/><rect x="160" y="70" width="10" height="19" rx="1.5" fill="#306491"/></g>
+</g>
+<g class="f2">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<rect x="1110" y="70" width="10" height="19" rx="1.5" fill="#306491"/>
+<g class="hp2"><rect x="1149" y="600" width="91" height="32" rx="8" fill="#193857" stroke="#5f9fc9" stroke-width="1.5"/><text x="1194" y="621" text-anchor="middle" fill="#ffffff" font-weight="700">⏎ Enter</text></g>
+</g>
+<g class="f3">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<g class="tw3"><rect x="160" y="90" width="970" height="22" fill="#ffffff"/><rect x="160" y="92" width="10" height="19" rx="1.5" fill="#306491"/></g>
+</g>
+<g class="f4">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<rect x="1110" y="92" width="10" height="19" rx="1.5" fill="#306491"/>
+<g class="hp4"><rect x="1149" y="600" width="91" height="32" rx="8" fill="#193857" stroke="#5f9fc9" stroke-width="1.5"/><text x="1194" y="621" text-anchor="middle" fill="#ffffff" font-weight="700">⏎ Enter</text></g>
+</g>
+<g class="f5">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<g class="tw5"><rect x="160" y="112" width="1010" height="22" fill="#ffffff"/><rect x="160" y="114" width="10" height="19" rx="1.5" fill="#306491"/></g>
+</g>
+<g class="f6">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<rect x="1150" y="114" width="10" height="19" rx="1.5" fill="#306491"/>
+<g class="hp6"><rect x="1149" y="600" width="91" height="32" rx="8" fill="#193857" stroke="#5f9fc9" stroke-width="1.5"/><text x="1194" y="621" text-anchor="middle" fill="#ffffff" font-weight="700">⏎ Enter</text></g>
+</g>
+<g class="f7">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<g class="tw7"><rect x="160" y="134" width="60" height="22" fill="#ffffff"/><rect x="160" y="136" width="10" height="19" rx="1.5" fill="#306491"/></g>
+</g>
+<g class="f8">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<rect x="200" y="136" width="10" height="19" rx="1.5" fill="#306491"/>
+<g class="hp8"><rect x="1149" y="600" width="91" height="32" rx="8" fill="#193857" stroke="#5f9fc9" stroke-width="1.5"/><text x="1194" y="621" text-anchor="middle" fill="#ffffff" font-weight="700">⏎ Enter</text></g>
+</g>
+<g class="f9">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<text x="40" y="172" fill="#788ca1">~/widgets</text>
+<text x="140" y="172" fill="#306491" font-weight="700">$</text>
+<rect class="cur-pulse" x="160" y="158" width="10" height="19" rx="1.5" fill="#306491"/>
+</g>
+<g class="f10">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<text x="40" y="172" fill="#1c1e21">[1] gemini-4-neon     READY · 4 steps · 14.2k tok · Split signal ingest from regime router (-38% LOC)</text>
+</g>
+<g class="f11">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<text x="40" y="172" fill="#1c1e21">[1] gemini-4-neon     READY · 4 steps · 14.2k tok · Split signal ingest from regime router (-38% LOC)</text>
+<text x="40" y="194" fill="#1c1e21">[2] gpt-6-astra       READY · 5 steps · 18.6k tok · Bound tail exposure; add idempotent order-retry cap</text>
+</g>
+<g class="f12">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<text x="40" y="172" fill="#1c1e21">[1] gemini-4-neon     READY · 4 steps · 14.2k tok · Split signal ingest from regime router (-38% LOC)</text>
+<text x="40" y="194" fill="#1c1e21">[2] gpt-6-astra       READY · 5 steps · 18.6k tok · Bound tail exposure; add idempotent order-retry cap</text>
+<text x="40" y="216" fill="#1c1e21">[3] claude-fable-5-2  READY · 5 steps · 16.9k tok · Flagged lookahead leak in bar_window.rs</text>
+<text x="960" y="216" fill="#3a9b63" font-weight="700">+</text>
+<text x="980" y="216" fill="#1c1e21">kill-switch</text>
+</g>
+<g class="f13">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<text x="40" y="172" fill="#1c1e21">[1] gemini-4-neon     READY · 4 steps · 14.2k tok · Split signal ingest from regime router (-38% LOC)</text>
+<text x="40" y="194" fill="#1c1e21">[2] gpt-6-astra       READY · 5 steps · 18.6k tok · Bound tail exposure; add idempotent order-retry cap</text>
+<text x="40" y="216" fill="#1c1e21">[3] claude-fable-5-2  READY · 5 steps · 16.9k tok · Flagged lookahead leak in bar_window.rs</text>
+<text x="960" y="216" fill="#3a9b63" font-weight="700">+</text>
+<text x="980" y="216" fill="#1c1e21">kill-switch</text>
+<text x="40" y="238" fill="#1c1e21">git status --short -&gt; clean (0 files modified — read-only verified)</text>
+</g>
+<g class="f14">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<text x="40" y="172" fill="#1c1e21">[1] gemini-4-neon     READY · 4 steps · 14.2k tok · Split signal ingest from regime router (-38% LOC)</text>
+<text x="40" y="194" fill="#1c1e21">[2] gpt-6-astra       READY · 5 steps · 18.6k tok · Bound tail exposure; add idempotent order-retry cap</text>
+<text x="40" y="216" fill="#1c1e21">[3] claude-fable-5-2  READY · 5 steps · 16.9k tok · Flagged lookahead leak in bar_window.rs</text>
+<text x="960" y="216" fill="#3a9b63" font-weight="700">+</text>
+<text x="980" y="216" fill="#1c1e21">kill-switch</text>
+<text x="40" y="238" fill="#1c1e21">git status --short -&gt; clean (0 files modified — read-only verified)</text>
+<text x="40" y="260" fill="#788ca1">~/widgets</text>
+<text x="140" y="260" fill="#306491" font-weight="700">$</text>
+<rect class="cur-pulse" x="160" y="246" width="10" height="19" rx="1.5" fill="#306491"/>
+</g>
+<g class="f15">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<text x="40" y="172" fill="#1c1e21">[1] gemini-4-neon     READY · 4 steps · 14.2k tok · Split signal ingest from regime router (-38% LOC)</text>
+<text x="40" y="194" fill="#1c1e21">[2] gpt-6-astra       READY · 5 steps · 18.6k tok · Bound tail exposure; add idempotent order-retry cap</text>
+<text x="40" y="216" fill="#1c1e21">[3] claude-fable-5-2  READY · 5 steps · 16.9k tok · Flagged lookahead leak in bar_window.rs</text>
+<text x="960" y="216" fill="#3a9b63" font-weight="700">+</text>
+<text x="980" y="216" fill="#1c1e21">kill-switch</text>
+<text x="40" y="238" fill="#1c1e21">git status --short -&gt; clean (0 files modified — read-only verified)</text>
+<text x="40" y="260" fill="#788ca1">~/widgets</text>
+<text x="140" y="260" fill="#306491" font-weight="700">$</text>
+<text x="160" y="260" fill="#193857" font-weight="700">cat</text>
+<text x="200" y="260" fill="#265c73" font-weight="700">.afc-panel/DESIGN_SPEC.md</text>
+<g class="tw15"><rect x="160" y="244" width="310" height="22" fill="#ffffff"/><rect x="160" y="246" width="10" height="19" rx="1.5" fill="#306491"/></g>
+</g>
+<g class="f16">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<text x="40" y="172" fill="#1c1e21">[1] gemini-4-neon     READY · 4 steps · 14.2k tok · Split signal ingest from regime router (-38% LOC)</text>
+<text x="40" y="194" fill="#1c1e21">[2] gpt-6-astra       READY · 5 steps · 18.6k tok · Bound tail exposure; add idempotent order-retry cap</text>
+<text x="40" y="216" fill="#1c1e21">[3] claude-fable-5-2  READY · 5 steps · 16.9k tok · Flagged lookahead leak in bar_window.rs</text>
+<text x="960" y="216" fill="#3a9b63" font-weight="700">+</text>
+<text x="980" y="216" fill="#1c1e21">kill-switch</text>
+<text x="40" y="238" fill="#1c1e21">git status --short -&gt; clean (0 files modified — read-only verified)</text>
+<text x="40" y="260" fill="#788ca1">~/widgets</text>
+<text x="140" y="260" fill="#306491" font-weight="700">$</text>
+<text x="160" y="260" fill="#193857" font-weight="700">cat</text>
+<text x="200" y="260" fill="#265c73" font-weight="700">.afc-panel/DESIGN_SPEC.md</text>
+<rect x="450" y="246" width="10" height="19" rx="1.5" fill="#306491"/>
+<g class="hp16"><rect x="1149" y="600" width="91" height="32" rx="8" fill="#193857" stroke="#5f9fc9" stroke-width="1.5"/><text x="1194" y="621" text-anchor="middle" fill="#ffffff" font-weight="700">⏎ Enter</text></g>
+</g>
+<g class="f17">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<text x="40" y="172" fill="#1c1e21">[1] gemini-4-neon     READY · 4 steps · 14.2k tok · Split signal ingest from regime router (-38% LOC)</text>
+<text x="40" y="194" fill="#1c1e21">[2] gpt-6-astra       READY · 5 steps · 18.6k tok · Bound tail exposure; add idempotent order-retry cap</text>
+<text x="40" y="216" fill="#1c1e21">[3] claude-fable-5-2  READY · 5 steps · 16.9k tok · Flagged lookahead leak in bar_window.rs</text>
+<text x="960" y="216" fill="#3a9b63" font-weight="700">+</text>
+<text x="980" y="216" fill="#1c1e21">kill-switch</text>
+<text x="40" y="238" fill="#1c1e21">git status --short -&gt; clean (0 files modified — read-only verified)</text>
+<text x="40" y="260" fill="#788ca1">~/widgets</text>
+<text x="140" y="260" fill="#306491" font-weight="700">$</text>
+<text x="160" y="260" fill="#193857" font-weight="700">cat</text>
+<text x="200" y="260" fill="#265c73" font-weight="700">.afc-panel/DESIGN_SPEC.md</text>
+<text x="40" y="282" fill="#1c1e21">=== PANEL AGREEMENTS (3/3) ===</text>
+</g>
+<g class="f18">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<text x="40" y="172" fill="#1c1e21">[1] gemini-4-neon     READY · 4 steps · 14.2k tok · Split signal ingest from regime router (-38% LOC)</text>
+<text x="40" y="194" fill="#1c1e21">[2] gpt-6-astra       READY · 5 steps · 18.6k tok · Bound tail exposure; add idempotent order-retry cap</text>
+<text x="40" y="216" fill="#1c1e21">[3] claude-fable-5-2  READY · 5 steps · 16.9k tok · Flagged lookahead leak in bar_window.rs</text>
+<text x="960" y="216" fill="#3a9b63" font-weight="700">+</text>
+<text x="980" y="216" fill="#1c1e21">kill-switch</text>
+<text x="40" y="238" fill="#1c1e21">git status --short -&gt; clean (0 files modified — read-only verified)</text>
+<text x="40" y="260" fill="#788ca1">~/widgets</text>
+<text x="140" y="260" fill="#306491" font-weight="700">$</text>
+<text x="160" y="260" fill="#193857" font-weight="700">cat</text>
+<text x="200" y="260" fill="#265c73" font-weight="700">.afc-panel/DESIGN_SPEC.md</text>
+<text x="40" y="282" fill="#1c1e21">=== PANEL AGREEMENTS (3/3) ===</text>
+<text x="40" y="304" fill="#3a9b63">+ Fix lookahead leakage in bar_window.rs before any strategy changes (P0)</text>
+</g>
+<g class="f19">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<text x="40" y="172" fill="#1c1e21">[1] gemini-4-neon     READY · 4 steps · 14.2k tok · Split signal ingest from regime router (-38% LOC)</text>
+<text x="40" y="194" fill="#1c1e21">[2] gpt-6-astra       READY · 5 steps · 18.6k tok · Bound tail exposure; add idempotent order-retry cap</text>
+<text x="40" y="216" fill="#1c1e21">[3] claude-fable-5-2  READY · 5 steps · 16.9k tok · Flagged lookahead leak in bar_window.rs</text>
+<text x="960" y="216" fill="#3a9b63" font-weight="700">+</text>
+<text x="980" y="216" fill="#1c1e21">kill-switch</text>
+<text x="40" y="238" fill="#1c1e21">git status --short -&gt; clean (0 files modified — read-only verified)</text>
+<text x="40" y="260" fill="#788ca1">~/widgets</text>
+<text x="140" y="260" fill="#306491" font-weight="700">$</text>
+<text x="160" y="260" fill="#193857" font-weight="700">cat</text>
+<text x="200" y="260" fill="#265c73" font-weight="700">.afc-panel/DESIGN_SPEC.md</text>
+<text x="40" y="282" fill="#1c1e21">=== PANEL AGREEMENTS (3/3) ===</text>
+<text x="40" y="304" fill="#3a9b63">+ Fix lookahead leakage in bar_window.rs before any strategy changes (P0)</text>
+<text x="40" y="326" fill="#3a9b63">+ Separate signal generation, portfolio sizing, and execution behind typed traits</text>
+</g>
+<g class="f20">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<text x="40" y="172" fill="#1c1e21">[1] gemini-4-neon     READY · 4 steps · 14.2k tok · Split signal ingest from regime router (-38% LOC)</text>
+<text x="40" y="194" fill="#1c1e21">[2] gpt-6-astra       READY · 5 steps · 18.6k tok · Bound tail exposure; add idempotent order-retry cap</text>
+<text x="40" y="216" fill="#1c1e21">[3] claude-fable-5-2  READY · 5 steps · 16.9k tok · Flagged lookahead leak in bar_window.rs</text>
+<text x="960" y="216" fill="#3a9b63" font-weight="700">+</text>
+<text x="980" y="216" fill="#1c1e21">kill-switch</text>
+<text x="40" y="238" fill="#1c1e21">git status --short -&gt; clean (0 files modified — read-only verified)</text>
+<text x="40" y="260" fill="#788ca1">~/widgets</text>
+<text x="140" y="260" fill="#306491" font-weight="700">$</text>
+<text x="160" y="260" fill="#193857" font-weight="700">cat</text>
+<text x="200" y="260" fill="#265c73" font-weight="700">.afc-panel/DESIGN_SPEC.md</text>
+<text x="40" y="282" fill="#1c1e21">=== PANEL AGREEMENTS (3/3) ===</text>
+<text x="40" y="304" fill="#3a9b63">+ Fix lookahead leakage in bar_window.rs before any strategy changes (P0)</text>
+<text x="40" y="326" fill="#3a9b63">+ Separate signal generation, portfolio sizing, and execution behind typed traits</text>
+<text x="40" y="348" fill="#1c1e21">=== DISAGREEMENTS TO DECIDE ===</text>
+</g>
+<g class="f21">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<text x="40" y="172" fill="#1c1e21">[1] gemini-4-neon     READY · 4 steps · 14.2k tok · Split signal ingest from regime router (-38% LOC)</text>
+<text x="40" y="194" fill="#1c1e21">[2] gpt-6-astra       READY · 5 steps · 18.6k tok · Bound tail exposure; add idempotent order-retry cap</text>
+<text x="40" y="216" fill="#1c1e21">[3] claude-fable-5-2  READY · 5 steps · 16.9k tok · Flagged lookahead leak in bar_window.rs</text>
+<text x="960" y="216" fill="#3a9b63" font-weight="700">+</text>
+<text x="980" y="216" fill="#1c1e21">kill-switch</text>
+<text x="40" y="238" fill="#1c1e21">git status --short -&gt; clean (0 files modified — read-only verified)</text>
+<text x="40" y="260" fill="#788ca1">~/widgets</text>
+<text x="140" y="260" fill="#306491" font-weight="700">$</text>
+<text x="160" y="260" fill="#193857" font-weight="700">cat</text>
+<text x="200" y="260" fill="#265c73" font-weight="700">.afc-panel/DESIGN_SPEC.md</text>
+<text x="40" y="282" fill="#1c1e21">=== PANEL AGREEMENTS (3/3) ===</text>
+<text x="40" y="304" fill="#3a9b63">+ Fix lookahead leakage in bar_window.rs before any strategy changes (P0)</text>
+<text x="40" y="326" fill="#3a9b63">+ Separate signal generation, portfolio sizing, and execution behind typed traits</text>
+<text x="40" y="348" fill="#1c1e21">=== DISAGREEMENTS TO DECIDE ===</text>
+<text x="40" y="370" fill="#1c1e21">? Sizing solver: closed-form risk-parity (Neon) vs convex QP optimizer (Astra)</text>
+</g>
+<g class="f22">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<text x="40" y="172" fill="#1c1e21">[1] gemini-4-neon     READY · 4 steps · 14.2k tok · Split signal ingest from regime router (-38% LOC)</text>
+<text x="40" y="194" fill="#1c1e21">[2] gpt-6-astra       READY · 5 steps · 18.6k tok · Bound tail exposure; add idempotent order-retry cap</text>
+<text x="40" y="216" fill="#1c1e21">[3] claude-fable-5-2  READY · 5 steps · 16.9k tok · Flagged lookahead leak in bar_window.rs</text>
+<text x="960" y="216" fill="#3a9b63" font-weight="700">+</text>
+<text x="980" y="216" fill="#1c1e21">kill-switch</text>
+<text x="40" y="238" fill="#1c1e21">git status --short -&gt; clean (0 files modified — read-only verified)</text>
+<text x="40" y="260" fill="#788ca1">~/widgets</text>
+<text x="140" y="260" fill="#306491" font-weight="700">$</text>
+<text x="160" y="260" fill="#193857" font-weight="700">cat</text>
+<text x="200" y="260" fill="#265c73" font-weight="700">.afc-panel/DESIGN_SPEC.md</text>
+<text x="40" y="282" fill="#1c1e21">=== PANEL AGREEMENTS (3/3) ===</text>
+<text x="40" y="304" fill="#3a9b63">+ Fix lookahead leakage in bar_window.rs before any strategy changes (P0)</text>
+<text x="40" y="326" fill="#3a9b63">+ Separate signal generation, portfolio sizing, and execution behind typed traits</text>
+<text x="40" y="348" fill="#1c1e21">=== DISAGREEMENTS TO DECIDE ===</text>
+<text x="40" y="370" fill="#1c1e21">? Sizing solver: closed-form risk-parity (Neon) vs convex QP optimizer (Astra)</text>
+<text x="40" y="392" fill="#1c1e21">? Backtest window: 90d rolling (Astra) vs purged walk-forward splits (Fable)</text>
+</g>
+<g class="f23">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<text x="40" y="172" fill="#1c1e21">[1] gemini-4-neon     READY · 4 steps · 14.2k tok · Split signal ingest from regime router (-38% LOC)</text>
+<text x="40" y="194" fill="#1c1e21">[2] gpt-6-astra       READY · 5 steps · 18.6k tok · Bound tail exposure; add idempotent order-retry cap</text>
+<text x="40" y="216" fill="#1c1e21">[3] claude-fable-5-2  READY · 5 steps · 16.9k tok · Flagged lookahead leak in bar_window.rs</text>
+<text x="960" y="216" fill="#3a9b63" font-weight="700">+</text>
+<text x="980" y="216" fill="#1c1e21">kill-switch</text>
+<text x="40" y="238" fill="#1c1e21">git status --short -&gt; clean (0 files modified — read-only verified)</text>
+<text x="40" y="260" fill="#788ca1">~/widgets</text>
+<text x="140" y="260" fill="#306491" font-weight="700">$</text>
+<text x="160" y="260" fill="#193857" font-weight="700">cat</text>
+<text x="200" y="260" fill="#265c73" font-weight="700">.afc-panel/DESIGN_SPEC.md</text>
+<text x="40" y="282" fill="#1c1e21">=== PANEL AGREEMENTS (3/3) ===</text>
+<text x="40" y="304" fill="#3a9b63">+ Fix lookahead leakage in bar_window.rs before any strategy changes (P0)</text>
+<text x="40" y="326" fill="#3a9b63">+ Separate signal generation, portfolio sizing, and execution behind typed traits</text>
+<text x="40" y="348" fill="#1c1e21">=== DISAGREEMENTS TO DECIDE ===</text>
+<text x="40" y="370" fill="#1c1e21">? Sizing solver: closed-form risk-parity (Neon) vs convex QP optimizer (Astra)</text>
+<text x="40" y="392" fill="#1c1e21">? Backtest window: 90d rolling (Astra) vs purged walk-forward splits (Fable)</text>
+<text x="40" y="414" fill="#1c1e21">=== NEXT ===</text>
+</g>
+<g class="f24">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<text x="40" y="172" fill="#1c1e21">[1] gemini-4-neon     READY · 4 steps · 14.2k tok · Split signal ingest from regime router (-38% LOC)</text>
+<text x="40" y="194" fill="#1c1e21">[2] gpt-6-astra       READY · 5 steps · 18.6k tok · Bound tail exposure; add idempotent order-retry cap</text>
+<text x="40" y="216" fill="#1c1e21">[3] claude-fable-5-2  READY · 5 steps · 16.9k tok · Flagged lookahead leak in bar_window.rs</text>
+<text x="960" y="216" fill="#3a9b63" font-weight="700">+</text>
+<text x="980" y="216" fill="#1c1e21">kill-switch</text>
+<text x="40" y="238" fill="#1c1e21">git status --short -&gt; clean (0 files modified — read-only verified)</text>
+<text x="40" y="260" fill="#788ca1">~/widgets</text>
+<text x="140" y="260" fill="#306491" font-weight="700">$</text>
+<text x="160" y="260" fill="#193857" font-weight="700">cat</text>
+<text x="200" y="260" fill="#265c73" font-weight="700">.afc-panel/DESIGN_SPEC.md</text>
+<text x="40" y="282" fill="#1c1e21">=== PANEL AGREEMENTS (3/3) ===</text>
+<text x="40" y="304" fill="#3a9b63">+ Fix lookahead leakage in bar_window.rs before any strategy changes (P0)</text>
+<text x="40" y="326" fill="#3a9b63">+ Separate signal generation, portfolio sizing, and execution behind typed traits</text>
+<text x="40" y="348" fill="#1c1e21">=== DISAGREEMENTS TO DECIDE ===</text>
+<text x="40" y="370" fill="#1c1e21">? Sizing solver: closed-form risk-parity (Neon) vs convex QP optimizer (Astra)</text>
+<text x="40" y="392" fill="#1c1e21">? Backtest window: 90d rolling (Astra) vs purged walk-forward splits (Fable)</text>
+<text x="40" y="414" fill="#1c1e21">=== NEXT ===</text>
+<text x="40" y="436" fill="#3a9b63" font-weight="700">PASSED:</text>
+<text x="120" y="436" fill="#1c1e21">READY for user tradeoff call -&gt; hand off to Builder &amp; Polisher</text>
+</g>
+<g class="f25">
+<rect x="22" y="57" width="1236" height="605" fill="#ffffff"/>
+<text x="40" y="84" fill="#788ca1">~/widgets</text>
+<text x="140" y="84" fill="#306491" font-weight="700">$</text>
+<text x="160" y="84" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="84" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="84" fill="#4a7030">--provider</text>
+<text x="350" y="84" fill="#1c1e21">gemini</text>
+<text x="420" y="84" fill="#4a7030">--model</text>
+<text x="500" y="84" fill="#1c1e21">gemini-4-neon</text>
+<text x="640" y="84" fill="#4a7030">--effort</text>
+<text x="730" y="84" fill="#1c1e21">medium</text>
+<text x="800" y="84" fill="#4a7030">--yes -q</text>
+<text x="890" y="84" fill="#2f7d50">&quot;audit:architecture&quot;</text>
+<text x="1100" y="84" fill="#1c1e21">&amp;</text>
+<text x="40" y="106" fill="#788ca1">~/widgets</text>
+<text x="140" y="106" fill="#306491" font-weight="700">$</text>
+<text x="160" y="106" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="106" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="106" fill="#4a7030">--provider</text>
+<text x="350" y="106" fill="#1c1e21">openai</text>
+<text x="420" y="106" fill="#4a7030">--model</text>
+<text x="500" y="106" fill="#1c1e21">gpt-6-astra</text>
+<text x="620" y="106" fill="#4a7030">--effort</text>
+<text x="710" y="106" fill="#1c1e21">medium</text>
+<text x="780" y="106" fill="#4a7030">--yes -q</text>
+<text x="870" y="106" fill="#2f7d50">&quot;audit:risk-execution&quot;</text>
+<text x="1100" y="106" fill="#1c1e21">&amp;</text>
+<text x="40" y="128" fill="#788ca1">~/widgets</text>
+<text x="140" y="128" fill="#306491" font-weight="700">$</text>
+<text x="160" y="128" fill="#193857" font-weight="700">afc</text>
+<text x="200" y="128" fill="#265c73" font-weight="700">run</text>
+<text x="240" y="128" fill="#4a7030">--provider</text>
+<text x="350" y="128" fill="#1c1e21">anthropic</text>
+<text x="450" y="128" fill="#4a7030">--model</text>
+<text x="530" y="128" fill="#1c1e21">claude-fable-5-2</text>
+<text x="700" y="128" fill="#4a7030">--effort</text>
+<text x="790" y="128" fill="#1c1e21">medium</text>
+<text x="860" y="128" fill="#4a7030">--yes -q</text>
+<text x="950" y="128" fill="#2f7d50">&quot;audit:validation&quot;</text>
+<text x="1140" y="128" fill="#1c1e21">&amp;</text>
+<text x="40" y="150" fill="#788ca1">~/widgets</text>
+<text x="140" y="150" fill="#306491" font-weight="700">$</text>
+<text x="160" y="150" fill="#193857" font-weight="700">wait</text>
+<text x="40" y="172" fill="#1c1e21">[1] gemini-4-neon     READY · 4 steps · 14.2k tok · Split signal ingest from regime router (-38% LOC)</text>
+<text x="40" y="194" fill="#1c1e21">[2] gpt-6-astra       READY · 5 steps · 18.6k tok · Bound tail exposure; add idempotent order-retry cap</text>
+<text x="40" y="216" fill="#1c1e21">[3] claude-fable-5-2  READY · 5 steps · 16.9k tok · Flagged lookahead leak in bar_window.rs</text>
+<text x="960" y="216" fill="#3a9b63" font-weight="700">+</text>
+<text x="980" y="216" fill="#1c1e21">kill-switch</text>
+<text x="40" y="238" fill="#1c1e21">git status --short -&gt; clean (0 files modified — read-only verified)</text>
+<text x="40" y="260" fill="#788ca1">~/widgets</text>
+<text x="140" y="260" fill="#306491" font-weight="700">$</text>
+<text x="160" y="260" fill="#193857" font-weight="700">cat</text>
+<text x="200" y="260" fill="#265c73" font-weight="700">.afc-panel/DESIGN_SPEC.md</text>
+<text x="40" y="282" fill="#1c1e21">=== PANEL AGREEMENTS (3/3) ===</text>
+<text x="40" y="304" fill="#3a9b63">+ Fix lookahead leakage in bar_window.rs before any strategy changes (P0)</text>
+<text x="40" y="326" fill="#3a9b63">+ Separate signal generation, portfolio sizing, and execution behind typed traits</text>
+<text x="40" y="348" fill="#1c1e21">=== DISAGREEMENTS TO DECIDE ===</text>
+<text x="40" y="370" fill="#1c1e21">? Sizing solver: closed-form risk-parity (Neon) vs convex QP optimizer (Astra)</text>
+<text x="40" y="392" fill="#1c1e21">? Backtest window: 90d rolling (Astra) vs purged walk-forward splits (Fable)</text>
+<text x="40" y="414" fill="#1c1e21">=== NEXT ===</text>
+<text x="40" y="436" fill="#3a9b63" font-weight="700">PASSED:</text>
+<text x="120" y="436" fill="#1c1e21">READY for user tradeoff call -&gt; hand off to Builder &amp; Polisher</text>
+<text x="40" y="458" fill="#788ca1">~/widgets</text>
+<text x="140" y="458" fill="#306491" font-weight="700">$</text>
+<rect class="cur-pulse" x="160" y="444" width="10" height="19" rx="1.5" fill="#306491"/>
+</g>
+</svg>
+<rect x="40" y="652" width="1200" height="3" rx="1.5" fill="#e9eaec"/>
+<rect class="prog" x="40" y="652" width="1200" height="3" rx="1.5" fill="#306491"/>
+</svg>

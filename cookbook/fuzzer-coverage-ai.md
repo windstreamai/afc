@@ -12,13 +12,23 @@ Fuzzers blast millions of mutations per minute but stall at semantic walls. Cove
   </a>
 </p>
 
+## Reference: `afc` Pattern
+
+```bash
+afc run --provider openai --model gpt-6-astra --effort medium --max-exec-timeout-secs 600 --yes -q \
+  "Fuzz <FUZZ_TARGET> 90s, inspect cold coverage branches, add targeted seeds, re-fuzz, and fix crashes with regression tests"
+```
+
 ## Tell Your Agent
 
 ```text
-Use `afc` (`gpt-6-astra`, `--max-exec-timeout-secs 600`) to run a coverage-guided fuzz pass on <FUZZ_TARGET>: fuzz for 90s, inspect the coldest uncovered branches, add targeted corpus seeds or tighter harness invariants, re-fuzz, and turn any crash into a minimized unit test + fix. Report before/after coverage and any bugs found.
+Use `afc` (`gpt-6-astra`, `--max-exec-timeout-secs 600`) to run a coverage-guided
+fuzz pass on <FUZZ_TARGET>: fuzz for 90s, inspect the coldest uncovered branches,
+add targeted corpus seeds or tighter harness invariants, re-fuzz, and turn any crash
+into a minimized unit test + fix. Report before/after coverage and any bugs found.
 ```
 
-## Follow-On Discussion
+## Explore more with AFC
 
 - **Isolate untrusted code:** *"Run the fuzzer inside a container via `--exec-cmd` so provider keys never enter the fuzzing environment."*
 - **Iterate another round:** *"Do a second 120s pass focused only on branches still below 60% coverage."*
