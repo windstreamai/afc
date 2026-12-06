@@ -13,7 +13,7 @@ afc run --provider anthropic --model claude-sonnet-5-5 --effort medium --retries
   "Review git diff origin/main...HEAD against AGENTS.md. Do not modify files. Report P0/P1/P2 findings with file:line references and VERDICT: APPROVE or REQUEST_CHANGES in finish."
 ```
 
-## Tell Your Agent
+## Tell your agent
 
 ```text
 Use `afc` to run an independent read-only code review of `git diff

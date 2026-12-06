@@ -19,7 +19,7 @@ afc run --provider openai --model gpt-6-astra --effort medium --max-exec-timeout
   "Fuzz <FUZZ_TARGET> 90s, inspect cold coverage branches, add targeted seeds, re-fuzz, and fix crashes with regression tests"
 ```
 
-## Tell Your Agent
+## Tell your agent
 
 ```text
 Use `afc` (`gpt-6-astra`, `--max-exec-timeout-secs 600`) to run a coverage-guided
