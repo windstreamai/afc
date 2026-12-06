@@ -33,7 +33,10 @@ afc run --provider openai --model gpt-6-astra --effort medium --yes -q "Implemen
 ## Tell Your Agent
 
 ```text
-Simplify <TARGET> on a clean branch using `afc`: first have `gemini-4-neon` draft an aggressive read-only deletion/simplification plan, then have `claude-fable-5-2` act as Lead Architect to critique and sharpen that plan without losing invariants. Show me the Lead’s spec before handing implementation to `gpt-6-astra`.
+Simplify <TARGET> on a clean branch using `afc`: first have `gemini-4-neon` draft an
+aggressive read-only deletion/simplification plan, then have `claude-fable-5-2` act
+as Lead Architect to critique and sharpen that plan without losing invariants. Show
+me the Lead’s spec before handing implementation to `gpt-6-astra`.
 ```
 
 ## Explore more with AFC

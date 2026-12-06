@@ -30,7 +30,11 @@ varlock run -- afc run --no-keychain --provider openai --model gpt-6-astra --eff
 ## Tell Your Agent
 
 ```text
-Set up a Varlock `.env.schema` for this repo declaring `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, and any `@sensitive` project secrets backed by my vault (no plaintext `.env`). Validate it safely with `varlock load --agent --format json-full`, and wrap our `afc run` calls with `varlock run -- afc run --no-keychain ...`.
+Set up a Varlock `.env.schema` for this repo declaring `OPENAI_API_KEY`,
+`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, and any `@sensitive` project secrets backed
+by my vault (no plaintext `.env`). Validate it safely with `varlock load --agent
+--format json-full`, and wrap our `afc run` calls with `varlock run -- afc run
+--no-keychain ...`.
 ```
 
 ## Explore more with AFC

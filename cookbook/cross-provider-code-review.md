@@ -16,7 +16,11 @@ afc run --provider anthropic --model claude-sonnet-5-5 --effort medium --retries
 ## Tell Your Agent
 
 ```text
-Use `afc` to run an independent read-only code review of `git diff origin/main...HEAD` with a different provider than what wrote this branch (e.g., `claude-sonnet-5-5`, `claude-opus-5-5`, or `gpt-6.1-sol`). Have it check bugs, security/redaction leaks, edge cases, and test gaps—running read-only reproducers if helpful—and report P0/P1/P2 findings for us to triage before merging.
+Use `afc` to run an independent read-only code review of `git diff
+origin/main...HEAD` with a different provider than what wrote this branch (e.g.,
+`claude-sonnet-5-5`, `claude-opus-5-5`, or `gpt-6.1-sol`). Have it check bugs,
+security/redaction leaks, edge cases, and test gaps—running read-only reproducers if
+helpful—and report P0/P1/P2 findings for us to triage before merging.
 ```
 
 ## Explore more with AFC

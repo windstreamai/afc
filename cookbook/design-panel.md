@@ -28,10 +28,15 @@ wait
     <img alt="loupe reel walkthrough: afc parallel 3-model read-only design panel" src="assets/design-panel-reel-dark.svg" width="820">
   </picture>
 </p>
+
 ## Tell Your Agent
 
 ```text
-Use `afc` to run a parallel read-only design panel on this repo for <GOAL> with `gemini-4-neon` (architecture), `gpt-6-astra` (risk & execution), and `claude-fable-5-2` (validation & rigor). Synthesize where they agree, where they disagree, and a scoped build roadmap—then let’s review the tradeoffs together before writing code.
+Use `afc` to run a parallel read-only design panel on this repo for <GOAL> with
+`gemini-4-neon` (architecture), `gpt-6-astra` (risk & execution), and
+`claude-fable-5-2` (validation & rigor). Synthesize where they agree, where they
+disagree, and a scoped build roadmap—then let’s review the tradeoffs together before
+writing code.
 ```
 
 ## Explore more with AFC

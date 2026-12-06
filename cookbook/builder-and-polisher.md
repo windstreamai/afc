@@ -23,7 +23,10 @@ afc run --provider gemini --model gemini-4-neon --effort medium --yes -q "Polish
 ## Tell Your Agent
 
 ```text
-Build <SPEC> on a clean branch using `afc` in two passes: first let `gpt-6-astra` ship a complete, tested v1 and make a local checkpoint commit, then hand the working repo to `gemini-4-neon` to polish slow paths, UI hierarchy, and awkward copy while keeping all tests green. Walk me through the polish diff before we merge.
+Build <SPEC> on a clean branch using `afc` in two passes: first let `gpt-6-astra`
+ship a complete, tested v1 and make a local checkpoint commit, then hand the working
+repo to `gemini-4-neon` to polish slow paths, UI hierarchy, and awkward copy while
+keeping all tests green. Walk me through the polish diff before we merge.
 ```
 
 ## Explore more with AFC

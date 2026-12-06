@@ -22,7 +22,11 @@ afc run --provider anthropic --model claude-sonnet-5-5 --effort medium --retries
 ## Tell Your Agent
 
 ```text
-Run an RSI cycle for <OBSERVED_FAULT>: first agree with me on exact owned files, invariants, and verification commands, then spin up an isolated git worktree and use `afc` (`gpt-6-astra`) to implement the fix + regression tests. Follow with a read-only cross-provider review (`claude-sonnet-5-5`), and re-run the original failing workload before opening a PR.
+Run an RSI cycle for <OBSERVED_FAULT>: first agree with me on exact owned files,
+invariants, and verification commands, then spin up an isolated git worktree and use
+`afc` (`gpt-6-astra`) to implement the fix + regression tests. Follow with a
+read-only cross-provider review (`claude-sonnet-5-5`), and re-run the original
+failing workload before opening a PR.
 ```
 
 ## Explore more with AFC
