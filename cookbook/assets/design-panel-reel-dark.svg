@@ -1252,7 +1252,7 @@ text { font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, 
 <text x="40" y="392" fill="#e5e9f0">? Backtest window: 90d rolling (Astra) vs purged walk-forward splits (Fable)</text>
 <text x="40" y="414" fill="#e5e9f0">=== NEXT ===</text>
 <text x="40" y="436" fill="#4ade80" font-weight="700">PASSED:</text>
-<text x="120" y="436" fill="#e5e9f0">READY for human tradeoff call -&gt; hand off to Builder &amp; Polisher</text>
+<text x="120" y="436" fill="#e5e9f0">READY for user tradeoff call -&gt; hand off to Builder &amp; Polisher</text>
 </g>
 <g class="f25">
 <rect x="22" y="57" width="1236" height="605" fill="#10141f"/>
@@ -1316,7 +1316,7 @@ text { font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, 
 <text x="40" y="392" fill="#e5e9f0">? Backtest window: 90d rolling (Astra) vs purged walk-forward splits (Fable)</text>
 <text x="40" y="414" fill="#e5e9f0">=== NEXT ===</text>
 <text x="40" y="436" fill="#4ade80" font-weight="700">PASSED:</text>
-<text x="120" y="436" fill="#e5e9f0">READY for human tradeoff call -&gt; hand off to Builder &amp; Polisher</text>
+<text x="120" y="436" fill="#e5e9f0">READY for user tradeoff call -&gt; hand off to Builder &amp; Polisher</text>
 <text x="40" y="458" fill="#7c8aa6">~/widgets</text>
 <text x="140" y="458" fill="#38bdf8" font-weight="700">$</text>
 <rect class="cur-pulse" x="160" y="444" width="10" height="19" rx="1.5" fill="#38bdf8"/>
