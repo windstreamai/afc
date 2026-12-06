@@ -308,8 +308,10 @@ cargo +stable run -p charter-deployment --offline
 
 ---
 
-## Contributing & License
+## Contributing
 
-Contributions are welcome—see [CONTRIBUTING.md](CONTRIBUTING.md) for crate invariants, DCO signoff (`git commit -s`), and PR checks.
+This project welcomes contributions and suggestions. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
