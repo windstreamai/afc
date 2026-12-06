@@ -42,83 +42,44 @@ Running this exact loop against four `cargo-fuzz` targets in [`fuzz/`](../fuzz/)
 
 ---
 
-## Run It Step by Step
+## Tell Your Agent
 
-### Example A — Rust (`cargo-fuzz` + `cargo-llvm-cov`)
-
-```bash
-afc run \
-  --provider openai --model gpt-6-astra \
-  --effort medium --retries 2 \
-  --max-steps 25 --max-exec-timeout-secs 600 \
-  -C /path/to/rust-repo --output-dir /tmp/afc-fuzz --yes -q \
-  "Run cargo fuzz run parse_frame -- -max_total_time=90 (use exec timeout_secs=180). Then run cargo fuzz coverage parse_frame and inspect the uncovered branches in src/parser.rs. Add targeted seed inputs to fuzz/corpus/parse_frame/ (and tighten fuzz/fuzz_targets/parse_frame.rs if needed) to cover those cold branches, then re-fuzz for 90s. If any crash is found, add a deterministic unit regression test, fix the root bug, and verify cargo test passes. Report before/after branch coverage and any bugs fixed in finish."
-```
-
-### Example B — Go (`go test -fuzz` + `go tool cover`)
-
-```bash
-afc run \
-  --provider gemini --model gemini-4-carbon \
-  --effort medium --retries 2 \
-  --max-steps 25 --max-exec-timeout-secs 600 \
-  -C /path/to/go-repo --output-dir /tmp/afc-fuzz --yes -q \
-  "Run go test ./pkg/wire -fuzz=FuzzDecode -fuzztime=90s -coverprofile=/tmp/fuzz.cov (use exec timeout_secs=180) and inspect uncovered lines via go tool cover -func=/tmp/fuzz.cov. Add targeted seed corpus entries in pkg/wire/testdata/fuzz/FuzzDecode/ to unlock cold branches, re-run the fuzzer for 90s, turn any failure into a regression test + fix, and verify go test ./... passes. Report before/after coverage and fixes in finish."
-```
-
-### Keep Keys Outside the Fuzzing Sandbox
-
-Fuzz targets deliberately exercise malformed inputs and crash paths. Run `afc` on the host and delegate every command into a fuzzing container via `--exec-cmd`:
-
-```bash
-afc run \
-  --provider openai --model gpt-6-astra \
-  --effort medium --retries 2 --max-exec-timeout-secs 600 \
-  --exec-cmd "docker exec -i fuzzbox /bin/bash -c" \
-  --output-dir /tmp/afc-fuzz --yes -q \
-  "Run the fuzz target, inspect uncovered branches, expand the seed corpus, fix any crashes with regression tests, and report coverage before/after in finish."
-```
-
----
-
-## Ready-to-Run Script
-
-Use [`scripts/fuzz-coverage-loop.sh`](scripts/fuzz-coverage-loop.sh) to run multiple coverage-guided fuzzing rounds against any repo and fuzz/coverage commands:
-
-```bash
-./cookbook/scripts/fuzz-coverage-loop.sh \
-  /path/to/repo \
-  "go test ./pkg/wire -fuzz=FuzzDecode -fuzztime=90s -coverprofile=/tmp/fuzz.cov" \
-  "go tool cover -func=/tmp/fuzz.cov" \
-  "go test ./..."
-```
-
-Run 3 iterative rounds inside a container with keys loaded via [Varlock](varlock-secrets.md):
-
-```bash
-ROUNDS=3 \
-FUZZ_PROVIDER=openai FUZZ_MODEL=gpt-6-astra \
-AFC_EXEC_CMD="docker exec -i fuzzbox /bin/bash -c" \
-varlock run -- ./cookbook/scripts/fuzz-coverage-loop.sh \
-  /path/to/repo \
-  "cargo fuzz run parse_frame -- -max_total_time=90" \
-  "cargo fuzz coverage parse_frame" \
-  "cargo test --workspace"
-```
-
----
-
-## Give This Pattern to a Supervising Agent
-
-Paste this snippet into an `AGENTS.md` or factory orchestrator prompt:
+Paste these instructions into your coding agent (or `AGENTS.md`) to run coverage-guided fuzzing with `afc`:
 
 ````markdown
-To hunt deep parser, protocol, or state-machine bugs with coverage-guided fuzzing via `afc`:
-1. Run `afc run --max-exec-timeout-secs 600 --yes -q` instructing the model to execute a bounded fuzz run (`60s`–`120s` using `exec.timeout_secs`), collect branch/line coverage, and inspect the coldest uncovered paths.
-2. Have the agent synthesize targeted seed corpus entries (or structured fuzz invariants) specifically for those uncovered branches, then re-run the fuzzer and compare coverage before/after.
-3. For every crash or invariant violation found, require a minimized deterministic unit regression test, a root-cause fix, and a clean re-fuzz + full test suite verification before calling `finish`.
-4. Use `--exec-cmd "docker exec -i <container> /bin/bash -c"` when fuzzing untrusted or native C/C++/unsafe code so API keys remain on the host.
+Run a coverage-guided fuzzing pass on `<FUZZ_TARGET>` using `afc`:
+
+1. Invoke `afc run --provider openai --model gpt-6-astra --effort medium --retries 2 --max-steps 25 --max-exec-timeout-secs 600 --output-dir .afc-fuzz --yes -q` (or `--provider gemini --model gemini-4-carbon`).
+2. Instruct it to:
+   - Run a bounded baseline fuzz pass (`60s`–`120s`, using `exec.timeout_secs`) and collect line/branch coverage (`cargo fuzz coverage` + `llvm-cov`, or `go test -fuzz -coverprofile` + `go tool cover`).
+   - Read the coldest uncovered source branches where the fuzzer stalled.
+   - Synthesize targeted seed corpus files (or sharper structured fuzz invariants) specifically for those uncovered paths, then re-run the fuzzer and compare before/after coverage.
+   - For every crash or invariant failure found, add a minimized deterministic unit regression test, fix the root bug, and verify both the full test suite and a clean re-fuzz pass.
+3. For untrusted parsers or native C/C++/unsafe targets, pass `--exec-cmd "docker exec -i <fuzzbox> /bin/bash -c"` (or an `hourglass` wrapper) so API keys stay strictly on the host.
+4. Report before/after branch coverage and any bugs fixed.
 ````
+
+---
+
+## Under the Hood (`afc` Commands)
+
+### Rust (`cargo-fuzz` + `llvm-cov`)
+
+```bash
+afc run --provider openai --model gpt-6-astra --effort medium --retries 2 \
+  --max-steps 25 --max-exec-timeout-secs 600 \
+  -C /path/to/rust-repo --output-dir /tmp/afc-fuzz --yes -q \
+  "Run cargo fuzz run parse_frame -- -max_total_time=90 (use exec timeout_secs=180). Collect coverage with cargo fuzz coverage parse_frame, inspect uncovered branches, add targeted corpus seeds, re-fuzz for 90s, turn any crash into a unit regression test + fix, verify cargo test passes, and report before/after coverage in finish."
+```
+
+### Go (`go test -fuzz` + `go tool cover`)
+
+```bash
+afc run --provider gemini --model gemini-4-carbon --effort medium --retries 2 \
+  --max-steps 25 --max-exec-timeout-secs 600 \
+  -C /path/to/go-repo --output-dir /tmp/afc-fuzz --yes -q \
+  "Run go test ./pkg/wire -fuzz=FuzzDecode -fuzztime=90s -coverprofile=/tmp/fuzz.cov (use exec timeout_secs=180), inspect uncovered lines via go tool cover -func=/tmp/fuzz.cov, add targeted seeds in pkg/wire/testdata/fuzz/FuzzDecode/, re-fuzz 90s, fix any crashes with regression tests, and report before/after coverage in finish."
+```
 
 ---
 

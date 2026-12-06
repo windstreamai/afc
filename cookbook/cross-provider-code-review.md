@@ -11,77 +11,40 @@ We run this exact workflow on `windstreamai/afc` before merging PRs:
 
 ---
 
-## Run a Review in One Command
+## Tell Your Agent
 
-Pick a provider **different from the author** (for example, if OpenAI wrote the branch, review with Gemini or Anthropic; if Anthropic or Gemini wrote it, review with OpenAI):
-
-```bash
-afc run \
-  --provider openai --model gpt-6-astra \
-  --effort medium --retries 2 \
-  -C /path/to/worktree \
-  --output-dir /tmp/afc-reviews \
-  --yes \
-  "Review git diff origin/main...HEAD. Do not modify any files. Inspect every changed file for bugs, security/redaction leaks, edge cases, concurrency/signal hazards, and missing tests. Run read-only checks or ephemeral reproducers if helpful, confirm git status --short is clean, and report scope, actionable findings ranked P0/P1/P2 with file:line references, and an Approve / Request Changes verdict in finish."
-```
-
-Switch to Gemini or Anthropic just by changing `--provider` and `--model`:
-
-```bash
-# Review with Gemini 4 Carbon
-afc run --provider gemini --model gemini-4-carbon --effort medium --retries 2 \
-  -C /path/to/worktree --output-dir /tmp/afc-reviews --yes \
-  "Review git diff origin/main...HEAD. Do not modify any files. Report P0/P1/P2 findings and an Approve / Request Changes verdict in finish."
-
-# Review with Claude Opus 5.5
-afc run --provider anthropic --model claude-opus-5-5 --effort medium --retries 2 \
-  -C /path/to/worktree --output-dir /tmp/afc-reviews --yes \
-  "Review git diff origin/main...HEAD. Do not modify any files. Report P0/P1/P2 findings and an Approve / Request Changes verdict in finish."
-```
-
-> **Tip:** Without `--yes`, `afc` prompts `[Y/n/a]` before every `exec` command so you can inspect every read-only `git diff` or test command interactively. In CI or an isolated sandbox/container (`--exec-cmd`), pass `--yes`.
-
----
-
-## Ready-to-Run Script
-
-Use [`scripts/review-pr.sh`](scripts/review-pr.sh) to review any branch against a base ref (`origin/main` by default), verify the reviewer left the working tree untouched, and save the redacted review receipt:
-
-```bash
-./cookbook/scripts/review-pr.sh /path/to/worktree
-```
-
-Override provider, model, base ref, or sandbox wrapper:
-
-```bash
-REVIEW_PROVIDER=gemini REVIEW_MODEL=gemini-4-carbon \
-BASE_REF=origin/main \
-  ./cookbook/scripts/review-pr.sh /path/to/worktree
-```
-
-Run with zero plaintext keys on disk via [Varlock](varlock-secrets.md):
-
-```bash
-varlock run -- ./cookbook/scripts/review-pr.sh /path/to/worktree
-```
-
----
-
-## Give This Pattern to a Supervising Agent
-
-Paste this block into an `AGENTS.md` or orchestrator prompt:
+Paste these instructions into your coding agent (or `AGENTS.md`) to make cross-provider review your default pre-merge gate:
 
 ````markdown
-Before merging any non-trivial PR, run an independent read-only cross-provider code review using `afc` (choose a different provider than the authoring model):
-```bash
-afc run \
-  --provider <DIFFERENT_PROVIDER> --model <AUDITOR_MODEL> \
-  --effort medium --retries 2 --max-steps 15 \
-  -C /path/to/worktree --output-dir /tmp/afc-reviews --yes \
-  "Review git diff origin/main...HEAD. Do not modify any files. Check for correctness, security/redaction leaks, edge cases, and test gaps. Confirm git diff --quiet before calling finish with P0/P1/P2 findings and Approve or Request Changes."
-```
-Fix all P0 and P1 findings (and add regression tests) before merging.
+Before opening or merging any non-trivial PR, run an independent read-only cross-provider code review using `afc` (pick a **different provider** than the model that wrote the code):
+
+1. Run `afc run --provider <DIFFERENT_PROVIDER> --model <AUDITOR_MODEL> --effort medium --retries 2 --max-steps 15 --output-dir .afc-reviews --yes` against the repo root (so the reviewer shares `AGENTS.md`).
+   - Good defaults: `anthropic/claude-sonnet-5-5` or `anthropic/claude-opus-5-5` when OpenAI or Gemini authored the diff; `openai/gpt-6.1-sol` or `openai/gpt-6-astra` when Anthropic or Gemini authored the diff; `gemini/gemini-4-neon` when OpenAI or Anthropic authored the diff.
+2. Instruct the reviewer strictly:
+   - Inspect `git diff origin/main...HEAD` and relevant changed files. Do **not** modify any files.
+   - Check for bugs, security/redaction leaks, edge cases, concurrency/signal hazards, and missing tests; run read-only checks or ephemeral reproducers if helpful.
+   - Enforce `AGENTS.md` and fight scope creep: return `VERDICT: REQUEST_CHANGES` only for real P0/P1 defects, otherwise `VERDICT: APPROVE`.
+3. Confirm `git status --short` is unchanged after the review finishes.
+4. Fix all valid P0/P1 findings (with regression tests), re-run the test suite, and report the review verdict and fixes before merging.
 ````
+
+> **Tip:** Omit `--yes` when running `afc` interactively yourself so `afc` prompts `[Y/n/a]` before every shell command. In an isolated sandbox (`--exec-cmd`) or agent delegation, pass `--yes`.
+
+---
+
+## Under the Hood (`afc` Commands)
+
+```bash
+# Review with Claude Sonnet 5.5
+afc run --provider anthropic --model claude-sonnet-5-5 --effort medium --retries 2 \
+  -C /path/to/worktree --output-dir /tmp/afc-reviews --yes \
+  "Review git diff origin/main...HEAD. Do not modify any files. Inspect every changed file for bugs, security/redaction leaks, edge cases, and missing tests. Report P0/P1/P2 findings with file:line references and VERDICT: APPROVE or REQUEST_CHANGES in finish."
+
+# Or review with OpenAI GPT-6.1 Sol / Gemini 4 Neon
+afc run --provider openai --model gpt-6.1-sol --effort medium --retries 2 \
+  -C /path/to/worktree --output-dir /tmp/afc-reviews --yes \
+  "Review git diff origin/main...HEAD. Do not modify any files. Report P0/P1/P2 findings and VERDICT: APPROVE or REQUEST_CHANGES in finish."
+```
 
 ---
 

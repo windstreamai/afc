@@ -1,10 +1,26 @@
 # Zero-Plaintext Credentials with Varlock + `afc`
 
-Multi-model workflows like [The Chainsaw & The Lead](chainsaw-and-lead.md) often need keys for two or three providers at once. Storing raw keys in local `.env` files creates two risks: plaintext secrets sitting on disk, and coding agents accidentally reading `.env` while inspecting your repository.
+Multi-model workflows like [The Multi-Model Design Panel](design-panel.md) or [The Chainsaw & The Lead](chainsaw-and-lead.md) often need keys for two or three providers at once. Storing raw keys in local `.env` files creates two risks: plaintext secrets sitting on disk, and coding agents accidentally reading `.env` while inspecting your repository.
 
 [**Varlock**](https://varlock.dev/) solves this cleanly with a committed `.env.schema` file (`@env-spec`) that separates **configuration shape** (safe for agents to read) from **secret values** (resolved dynamically from a vault at runtime). **`afc` has built-in `__VARLOCK_ENV` awareness**: when launched via `varlock run -- afc run ...`, `afc` automatically ingests every `@sensitive` value from `__VARLOCK_ENV` into `SecretRedactor` (even for variables whose names do not contain `KEY` or `TOKEN`, such as `PRIMARY_DSN`) and strips `__VARLOCK_ENV` from every `exec` subprocess.
 
-## 1. Commit an AI-safe `.env.schema`
+---
+
+## Tell Your Agent
+
+Paste these instructions into your coding agent (or `AGENTS.md`) so it configures and invokes `afc` with zero plaintext secrets on disk:
+
+````markdown
+Configure and run multi-provider `afc` workflows using Varlock with zero plaintext secrets in `.env`:
+
+1. Create or validate `.env.schema` at the repo root declaring `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, and any `@sensitive` project secrets backed by my secret manager (never write plaintext credentials into `.env` or command arguments).
+2. Validate the schema safely with `varlock load --agent --format json-full` (which shows schema status without printing secret values).
+3. Whenever you invoke `afc run`, wrap it with `varlock run -- afc run --no-keychain ...` so `afc` resolves credentials strictly from the Varlock runtime environment, automatically redacts every `@sensitive` value via `__VARLOCK_ENV`, and strips `__VARLOCK_ENV` from all `exec` child processes.
+````
+
+---
+
+## 1. Commit an AI-Safe `.env.schema`
 
 Create `.env.schema` at your repo root. Agents can inspect this schema to see required configuration without ever seeing secret values:
 
@@ -38,13 +54,7 @@ PRIMARY_DSN=exec('op read "op://dev/db/dsn"')
 
 *(Varlock also supports native plugins for 1Password, AWS Secrets Manager, HashiCorp Vault, Google Secret Manager, and local encrypted stores—swap `exec(...)` for your team’s backend.)*
 
-Validate your schema locally at any time (or let an agent inspect it safely with `--agent`):
-
-```bash
-varlock load --agent --format json-full
-```
-
-## 2. Run `afc` through `varlock run`
+## 2. Under the Hood (`varlock run -- afc run`)
 
 Pass `--no-keychain` so `afc` reads strictly from the validated environment injected by Varlock:
 
@@ -56,12 +66,6 @@ varlock run -- \
     --effort medium --retries 2 \
     -C . --yes -q \
     "Run the test suite and fix any regressions"
-```
-
-Or wrap an entire multi-model cookbook script:
-
-```bash
-varlock run -- ./cookbook/scripts/chainsaw-and-lead.sh . "src/legacy_engine/"
 ```
 
 ## Defense in Depth Across Both Layers
