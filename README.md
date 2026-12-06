@@ -1,6 +1,6 @@
 # AFC (`afc`) — Always Factory Coding
 
-**AFC** is a headless coding harness inspired by Wind Stream's `wind-code` harness, designed primarily to run in sandboxed, autonomous environments—in contrast to interactive coding harnesses like Agy, Codex, and Claude Code.
+**AFC** is a headless coding harness inspired by Wind Stream's `wind-code` harness, designed primarily to run in sandboxed, autonomous environments or be driven by interactive coding harnesses like Agy, Codex, and Claude Code.
 
 The model gets a bounded `code` space with only two tools: **`exec`** (shell commands) and **`finish`** (`summary`, `verification`, `changed_files`). Plain text replies are rejected. Drop a single zero-dependency binary into any container or worktree, hand it a task, and get back a verified, secret-redacted report—no runtime to install, no chatty transcript to parse.
 
