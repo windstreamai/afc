@@ -1796,3 +1796,113 @@ fn redact_json_value_scrubs_active_secrets_in_object_keys_and_values() {
     assert_eq!(val["[REDACTED]"]["nested"], "ok");
     assert_eq!(val["[REDACTED]"]["password"], "[REDACTED]");
 }
+
+#[tokio::test]
+async fn agent_nudges_bounded_text_only_turn_and_completes_on_finish() {
+    let opaque = TurnItem::OpaqueReasoning {
+        provider: "anthropic".to_string(),
+        id: None,
+        summary: vec!["".to_string()],
+        opaque_state: Some(
+            r#"{"type":"thinking","thinking":"","signature":"sig_abc"}"#.to_string(),
+        ),
+    };
+    let model = Arc::new(ScriptedModel::new(vec![
+        Ok(ok_response(
+            "model-a",
+            vec![
+                opaque.clone(),
+                TurnItem::AssistantText {
+                    text: "Here is my review in plain text.".to_string(),
+                    phase: None,
+                },
+            ],
+        )),
+        Ok(ok_response(
+            "model-a",
+            vec![TurnItem::ToolCall {
+                call_id: "call_finish".to_string(),
+                tool: CodeToolCall::Finish(FinishPayload {
+                    summary: "VERDICT: APPROVE".to_string(),
+                    verification: "Checked diff and tests".to_string(),
+                    changed_files: vec![],
+                }),
+            }],
+        )),
+    ]));
+    let executor = Arc::new(CountingExecutor::new(""));
+    let store = Arc::new(MemoryRunStore::new());
+    let effects = AgentEffects {
+        model: model.clone(),
+        executor: executor.clone(),
+        approval: Arc::new(AlwaysApprove),
+        reviewer: None,
+        store: store.clone(),
+        events: None,
+    };
+
+    let state = run_code_agent(
+        AgentOptions::new("review", "/tmp", "model-a", default_channels()),
+        &effects,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(state.status, RunStatus::Completed);
+    assert_eq!(state.steps, 2);
+    assert_eq!(state.receipts.len(), 2);
+    assert!(executor.commands().is_empty());
+    assert_eq!(state.finish.unwrap().summary, "VERDICT: APPROVE");
+
+    let recorded = model.recorded_requests();
+    assert_eq!(recorded.len(), 2);
+    assert!(recorded[1].items.contains(&opaque));
+    assert!(recorded[1].items.iter().any(|item| matches!(
+        item,
+        TurnItem::Text {
+            role: Role::User,
+            content,
+        } if content.contains("Protocol reminder")
+    )));
+}
+
+#[tokio::test]
+async fn agent_fails_closed_after_max_consecutive_text_only_turns() {
+    let text_turn = || {
+        Ok(ok_response(
+            "model-a",
+            vec![TurnItem::AssistantText {
+                text: "Still refusing to call a tool.".to_string(),
+                phase: None,
+            }],
+        ))
+    };
+    let model = Arc::new(ScriptedModel::new(vec![
+        text_turn(),
+        text_turn(),
+        text_turn(),
+    ]));
+    let executor = Arc::new(CountingExecutor::new(""));
+    let store = Arc::new(MemoryRunStore::new());
+    let effects = AgentEffects {
+        model,
+        executor: executor.clone(),
+        approval: Arc::new(AlwaysApprove),
+        reviewer: None,
+        store,
+        events: None,
+    };
+
+    let err = run_code_agent(
+        AgentOptions::new("review", "/tmp", "model-a", default_channels()),
+        &effects,
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(
+        err,
+        AfcError::InvalidProtocol(msg) if msg.contains("contained no tool calls")
+    ));
+    assert!(executor.commands().is_empty());
+}

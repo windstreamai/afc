@@ -226,3 +226,50 @@ fn endpoint_policy() {
         assert!(p.validate(url).is_err());
     }
 }
+
+#[test]
+fn decodes_end_turn_text_only_with_thinking_and_rejects_mismatches() {
+    let text_only = json!({
+        "id": "msg_end_turn",
+        "model": "claude-test-20251001",
+        "stop_reason": "end_turn",
+        "content": [
+            {"type": "thinking", "thinking": "", "signature": "sig_123"},
+            {"type": "text", "text": "Plain review prose without finish tool."}
+        ],
+        "usage": {"input_tokens": 42, "output_tokens": 11, "cache_read_input_tokens": 3}
+    });
+    let decoded = decode_anthropic_response(&text_only, "claude-test").unwrap();
+    assert_eq!(decoded.stop_reason, StopReason::Completed);
+    assert_eq!(decoded.model, "claude-test");
+    assert_eq!(decoded.usage.as_ref().unwrap().input_tokens, 42);
+    assert_eq!(decoded.usage.as_ref().unwrap().output_tokens, 11);
+    assert_eq!(decoded.items.len(), 2);
+    assert!(matches!(
+        &decoded.items[0],
+        TurnItem::OpaqueReasoning { provider, .. } if provider == ANTHROPIC_PROVIDER_ID
+    ));
+    assert!(matches!(
+        &decoded.items[1],
+        TurnItem::AssistantText { text, .. } if text.contains("Plain review prose")
+    ));
+
+    // Contradiction: stop_reason="tool_use" with no tool_use block fails closed.
+    let mut bad_tool_use = text_only.clone();
+    bad_tool_use["stop_reason"] = json!("tool_use");
+    assert!(matches!(
+        decode_anthropic_response(&bad_tool_use, "claude-test"),
+        Err(AfcError::InvalidProtocol(_))
+    ));
+
+    // Refusal maps to IncompleteResponse(Refusal).
+    let mut refusal = text_only;
+    refusal["stop_reason"] = json!("refusal");
+    assert!(matches!(
+        decode_anthropic_response(&refusal, "claude-test"),
+        Err(AfcError::IncompleteResponse {
+            stop_reason: StopReason::Refusal,
+            ..
+        })
+    ));
+}

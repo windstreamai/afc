@@ -3,8 +3,8 @@ use crate::transport::{
     EndpointPolicy, HttpRequest, HttpTransport, ReqwestTransport, TransportError,
 };
 use afc_core::{
-    AfcError, AfcResult, ModelClient, ReasoningEffort, Role, StopReason, TurnItem, TurnRequest,
-    TurnResponse, async_trait, exec_tool_json_schema, finish_tool_json_schema,
+    AfcError, AfcResult, ModelClient, ReasoningEffort, Role, StopReason, TokenUsage, TurnItem,
+    TurnRequest, TurnResponse, async_trait, exec_tool_json_schema, finish_tool_json_schema,
     validate_turn_request,
 };
 use serde_json::{Value, json};
@@ -289,22 +289,37 @@ pub fn decode_anthropic_response_with_options(
             returned: model.into(),
         });
     }
-    if raw["stop_reason"] == "max_tokens" {
-        return Err(AfcError::IncompleteResponse {
-            stop_reason: StopReason::MaxTokens,
-            message: "Anthropic output truncated".into(),
-        });
-    }
-    if raw["stop_reason"] != "tool_use" {
-        return Err(invalid());
-    }
+    let expect_tool_use = match raw["stop_reason"].as_str() {
+        Some("max_tokens") => {
+            return Err(AfcError::IncompleteResponse {
+                stop_reason: StopReason::MaxTokens,
+                message: "Anthropic output truncated".into(),
+            });
+        }
+        Some("refusal") => {
+            return Err(AfcError::IncompleteResponse {
+                stop_reason: StopReason::Refusal,
+                message: "Anthropic model refused request".into(),
+            });
+        }
+        Some("tool_use") => true,
+        Some("end_turn") => false,
+        other => {
+            return Err(AfcError::InvalidProtocol(format!(
+                "unexpected Anthropic stop_reason '{}'",
+                other.unwrap_or("<missing>")
+            )));
+        }
+    };
     // Reuse the strict bounded-tool decoder, then restore provider-native opaque blocks.
     let mut output = vec![];
     let mut thinking = vec![];
+    let mut has_tool_use = false;
     for block in raw["content"].as_array().ok_or_else(invalid)? {
         output.push(match block["type"].as_str() {
             Some("tool_use") => {
                 if !block["input"].is_object() { return Err(invalid()); }
+                has_tool_use = true;
                 json!({"type":"function_call","call_id":block["id"],"name":block["name"],"arguments":block["input"].to_string()})
             }
             Some("text") => { if !block["text"].is_string() { return Err(invalid()); } json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":block["text"]}]}) }
@@ -314,6 +329,62 @@ pub fn decode_anthropic_response_with_options(
                 json!({"type":"reasoning"})
             }
             _ => return Err(invalid()),
+        });
+    }
+    if expect_tool_use != has_tool_use {
+        return Err(AfcError::InvalidProtocol(format!(
+            "Anthropic stop_reason '{}' does not match content tool_use presence ({has_tool_use})",
+            raw["stop_reason"].as_str().unwrap_or("<missing>")
+        )));
+    }
+    if !expect_tool_use {
+        if output.is_empty() {
+            return Err(invalid());
+        }
+        let mut items = Vec::with_capacity(output.len());
+        let mut thinking_iter = thinking.into_iter().peekable();
+        for (idx, entry) in output.into_iter().enumerate() {
+            if thinking_iter.peek().is_some_and(|(i, _)| *i == idx) {
+                let (_, block) = thinking_iter.next().unwrap();
+                items.push(TurnItem::OpaqueReasoning {
+                    provider: ANTHROPIC_PROVIDER_ID.into(),
+                    id: None,
+                    summary: block["thinking"]
+                        .as_str()
+                        .map(String::from)
+                        .into_iter()
+                        .collect(),
+                    opaque_state: Some(block.to_string()),
+                });
+            } else {
+                let text = entry["content"][0]["text"]
+                    .as_str()
+                    .ok_or_else(invalid)?
+                    .to_string();
+                items.push(TurnItem::AssistantText { text, phase: None });
+            }
+        }
+        let usage = raw.get("usage").and_then(|u| {
+            let input_tokens = u.get("input_tokens")?.as_u64()?;
+            let output_tokens = u.get("output_tokens")?.as_u64()?;
+            let cached_input_tokens = u.get("cache_read_input_tokens").and_then(Value::as_u64);
+            Some(TokenUsage {
+                input_tokens,
+                output_tokens,
+                reasoning_tokens: None,
+                cached_input_tokens,
+                total_tokens: Some(input_tokens.saturating_add(output_tokens)),
+            })
+        });
+        let request_id = raw.get("id").and_then(Value::as_str).map(String::from);
+        return Ok(TurnResponse {
+            model: expected_model.to_string(),
+            items,
+            stop_reason: StopReason::Completed,
+            usage,
+            request_id,
+            charter_receipt: None,
+            provider: Some(ANTHROPIC_PROVIDER_ID.into()),
         });
     }
     let mut response = crate::openai::decode_responses_response(

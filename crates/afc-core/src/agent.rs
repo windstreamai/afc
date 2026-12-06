@@ -8,6 +8,11 @@ use std::time::{Duration, Instant};
 /// Default bounded timeout enforced when invoking [`CommandExecutor::teardown`].
 pub const DEFAULT_TEARDOWN_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Maximum consecutive text-only turns (zero tool calls) before failing closed.
+const MAX_NO_TOOL_NUDGES: usize = 2;
+
+const NO_TOOL_CALL_PROTOCOL_REMINDER: &str = "Protocol reminder: plain text and Markdown never execute commands or complete the run. Invoke the `exec` tool to run a shell command or invoke the `finish` tool with non-empty `summary` and `verification` to complete the task.";
+
 use async_trait::async_trait;
 use serde_json::json;
 use tokio::sync::{Notify, watch};
@@ -419,6 +424,8 @@ async fn run_code_agent_inner(
     )
     .await?;
 
+    let mut consecutive_no_tool_turns: usize = 0;
+
     while state.steps < options.max_steps {
         if let Err(AfcError::Cancelled(msg)) = control.checkpoint().await {
             state.status = RunStatus::Cancelled;
@@ -503,8 +510,58 @@ async fn run_code_agent_inner(
         }
 
         let parsed = match parse_turn_output(&response.items) {
-            Ok(parsed) => parsed,
+            Ok(parsed) => {
+                consecutive_no_tool_turns = 0;
+                parsed
+            }
             Err(err) => {
+                let text_only_turn = !response.items.is_empty()
+                    && response.items.iter().all(|item| {
+                        matches!(
+                            item,
+                            TurnItem::AssistantText { .. } | TurnItem::OpaqueReasoning { .. }
+                        )
+                    });
+                if text_only_turn
+                    && consecutive_no_tool_turns < MAX_NO_TOOL_NUDGES
+                    && state.steps < options.max_steps
+                {
+                    let mut candidate_items = state.items.clone();
+                    candidate_items.extend(response.items.iter().cloned());
+                    candidate_items.push(TurnItem::Text {
+                        role: Role::User,
+                        content: NO_TOOL_CALL_PROTOCOL_REMINDER.to_string(),
+                    });
+                    if validate_history(&candidate_items).is_ok() {
+                        consecutive_no_tool_turns += 1;
+                        let assistant_text = response
+                            .items
+                            .iter()
+                            .filter_map(|item| match item {
+                                TurnItem::AssistantText { text, .. } if !text.is_empty() => {
+                                    Some(text.as_str())
+                                }
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        state.items = candidate_items;
+                        emit_and_log(
+                            effects,
+                            &state.id,
+                            &mut event_seq,
+                            AgentEvent::TurnReceived {
+                                step: state.steps,
+                                model: response.model,
+                                assistant_text,
+                                tool_call_count: 0,
+                            },
+                        )
+                        .await?;
+                        effects.store.save_snapshot(&state).await?;
+                        continue;
+                    }
+                }
                 return fail_and_persist(&mut state, effects, &mut event_seq, err).await;
             }
         };
