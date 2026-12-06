@@ -6,9 +6,8 @@ The model gets a bounded `code` space with only two tools: **`exec`** (shell com
 
 ---
 
-## Give This to Your Agent
+## Tell your agent
 
-Paste this block into an `AGENTS.md` or hand it directly to another agent to delegate coding tasks or independent code reviews to `afc`:
 
 ````markdown
 ## Using `afc` (Always Factory Coding)
