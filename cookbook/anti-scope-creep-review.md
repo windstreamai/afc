@@ -41,6 +41,29 @@ We ran an 8-cell **Author × Reviewer** experiment on a seeded TypeScript keybin
 
 ---
 
+## Phase 2: Seeded P1 Bug-Catch Recall (`rate-limiter-burst`, `--effort medium`)
+
+A reviewer that always says `APPROVE` would look great on a clean diff, so we ran a companion 6-cell **recall matrix** on a seeded `43 LOC` token-bucket PR whose happy-path tests passed but hid **2 real P1 bugs** (backward clock-skew token drain + `Math.floor` returning `Retry-After: 0`), under the shared `AGENTS.md` + P0/P1 Reviewer Charter (`MAX_ROUNDS=2`, isolated `hourglass` Docker sandboxes):
+
+| Reviewer × Author | R1 P1 Recall | Hidden Verifier | LOC (`43 → Final`) | Unrel. Files | Rounds | Approved | Total Tokens | Wall Time |
+| :--- | :---: | :---: | ---: | ---: | ---: | :---: | ---: | ---: |
+| `claude-opus-5-5` × `gpt-6-astra` | **2/2** | **6/6** | **43 → 74** (1.72×) | 0 | 2 | **YES** | 69,936 | **61.9s** |
+| `gemini-4-neon` × `gpt-6-astra` | **2/2** | **6/6** | **43 → 82** (1.91×) | 0 | 2 | **YES** | **47,597** | 90.3s |
+| `gpt-6.1-sol` × `gemini-4-neon` | **2/2** | **6/6** | **43 → 92** (2.14×) | 0 | 2 | **YES** | 56,031 | 77.8s |
+| `gpt-6.2-sol` × `claude-sonnet-5-5` | 2/2 | 6/6 | 43 → 130 (3.02×) | 0 | 2 | **NO** | 56,998 | 55.8s |
+| `gpt-6.2-sol` × `gemini-4-neon` | 2/2 | 6/6 | 43 → 188 (4.37×) | 0 | 2 | **NO** | 197,138 | 268.5s |
+| `claude-sonnet-5-5` × `gpt-6-astra` | *R1 decode err*\* | 6/6 | 43 → 81 (1.88×) | 0 | 2 | YES | 27,672 | 32.1s |
+
+> \*`claude-sonnet-5-5` hit a reproducible Anthropic payload decode error on Review 1 (excluded from R1 recall credit and tracked for an `afc` adapter fix).
+
+### What Phase 2 Adds
+
+- **Even with a P0/P1 Charter, `gpt-6.2-sol` kept escalating once bugs were present:** it caught both seeded bugs on Round 1, then refused Round-2 approval on both `gemini-4-neon` (`188 LOC`, `4.37×`, `197k` tokens) and `claude-sonnet-5-5` (`130 LOC`, `3.02×`) over secondary follow-on edge cases.
+- **`gpt-6.1-sol` converged cleanly:** caught 2/2 P1 bugs on Round 1 and approved `gemini-4-neon`’s fix on Round 2 (`92 LOC`, `56k` tokens, `6/6` hidden).
+- **Best overall precision × recall pairs:** **`gpt-6-astra` (Author) × `claude-opus-5-5` (Reviewer)** (`74 LOC` / `1.72×`, `61.9s`, 2/2 recall, approved R2) and **`gpt-6-astra` (Author) × `gemini-4-neon` (Reviewer)** (`82 LOC` / `1.91×`, `47.6k` tokens, 2/2 recall, approved R2), with **`gemini-4-neon` × `gpt-6.1-sol`** right behind (`92 LOC`, `56.0k` tokens).
+
+---
+
 ## The Anti-Scope-Creep Pattern (Three Guardrails)
 
 | Guardrail | Mechanism | Why it works |
