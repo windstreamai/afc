@@ -17,6 +17,7 @@ fn request() -> TurnRequest {
         }],
         reasoning_effort: None,
         max_output_tokens: Some(100),
+        tool_choice: None,
         metadata: BTreeMap::new(),
     }
 }

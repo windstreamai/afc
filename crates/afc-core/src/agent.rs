@@ -21,8 +21,8 @@ use uuid::Uuid;
 use crate::error::{AfcError, AfcResult};
 use crate::exec::Observation;
 use crate::ir::{
-    CharterReceiptRef, CodeToolCall, PromptChannels, ReasoningEffort, Role, TurnItem, TurnRequest,
-    TurnResponse,
+    CharterReceiptRef, CodeToolCall, PromptChannels, ReasoningEffort, Role, ToolChoicePolicy,
+    TurnItem, TurnRequest, TurnResponse,
 };
 use crate::protocol::{parse_turn_output, validate_channels, validate_history};
 use crate::store::{
@@ -31,11 +31,16 @@ use crate::store::{
 };
 
 /// Cooperative cancellation and pause control shared between caller and [`run_code_agent`].
+///
+/// Supports hierarchical parent→child propagation via [`Self::child`]: cancelling a parent
+/// immediately cancels all descendants and wakes tasks parked in [`Self::checkpoint`] or
+/// [`Self::wait_cancelled`]. Cancelling a child never cancels its parent.
 #[derive(Debug, Clone)]
 pub struct RunControl {
     cancelled: Arc<AtomicBool>,
     cancel_notify: Arc<Notify>,
     paused_tx: Arc<watch::Sender<bool>>,
+    children: Arc<Mutex<Vec<RunControl>>>,
 }
 
 impl Default for RunControl {
@@ -52,13 +57,40 @@ impl RunControl {
             cancelled: Arc::new(AtomicBool::new(false)),
             cancel_notify: Arc::new(Notify::new()),
             paused_tx: Arc::new(paused_tx),
+            children: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
-    /// Signals cancellation and wakes any task currently waiting in [`Self::checkpoint`].
+    /// Creates a child [`RunControl`] linked to `self`.
+    ///
+    /// If `self` is already cancelled, the returned child starts cancelled immediately.
+    /// Subsequent [`Self::cancel`] calls on `self` propagate immediately to all children.
+    pub fn child(&self) -> Self {
+        let child = Self::new();
+        if self.is_paused() {
+            child.pause();
+        }
+        let mut guard = self.children.lock().unwrap();
+        if self.is_cancelled() {
+            child.cancel();
+        } else {
+            guard.push(child.clone());
+        }
+        child
+    }
+
+    /// Signals cancellation and wakes any task currently waiting in [`Self::checkpoint`]
+    /// or [`Self::wait_cancelled`], propagating immediately to all child controls.
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
         self.cancel_notify.notify_waiters();
+        let children: Vec<RunControl> = {
+            let guard = self.children.lock().unwrap();
+            guard.clone()
+        };
+        for child in children {
+            child.cancel();
+        }
     }
 
     /// Returns `true` if cancellation has been requested.
@@ -66,14 +98,39 @@ impl RunControl {
         self.cancelled.load(Ordering::SeqCst)
     }
 
+    /// Resolves as soon as cancellation is signalled (or immediately if already cancelled).
+    pub async fn wait_cancelled(&self) {
+        if self.is_cancelled() {
+            return;
+        }
+        loop {
+            let notified = self.cancel_notify.notified();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+            if self.is_cancelled() {
+                return;
+            }
+        }
+    }
+
     /// Pauses execution at the next checkpoint until [`Self::resume`] or [`Self::cancel`].
     pub fn pause(&self) {
         self.paused_tx.send_replace(true);
+        let children: Vec<RunControl> = self.children.lock().unwrap().clone();
+        for child in children {
+            child.pause();
+        }
     }
 
     /// Resumes execution if paused.
     pub fn resume(&self) {
         self.paused_tx.send_replace(false);
+        let children: Vec<RunControl> = self.children.lock().unwrap().clone();
+        for child in children {
+            child.resume();
+        }
     }
 
     /// Returns `true` if currently paused.
@@ -142,6 +199,12 @@ pub trait CommandExecutor: Send + Sync {
     ) -> AfcResult<Observation> {
         let _ = timeout_secs;
         self.execute(command).await
+    }
+
+    /// Optional periodic heartbeat hook invoked while awaiting long upstream model calls
+    /// so remote container or Durable Object executors do not hit idle eviction mid-turn.
+    async fn keep_alive(&self) -> AfcResult<()> {
+        Ok(())
     }
 
     /// Optional idempotent lifecycle cleanup hook invoked on every run exit path
@@ -240,8 +303,17 @@ impl EventSink for CollectingEventSink {
     }
 }
 
+/// Optional per-turn receipt observer invoked immediately after a [`TurnReceipt`] is
+/// recorded and BEFORE terminal validation (Invariant #6).
+///
+/// Returning `Err(...)` fails the run cleanly (for example when a swarm-wide token budget
+/// is exceeded).
+pub trait TurnReceiptObserver: Send + Sync {
+    fn on_receipt(&self, receipt: &TurnReceipt) -> AfcResult<()>;
+}
+
 /// Configuration for a single bounded `code` space agent run.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AgentOptions {
     pub task: String,
     pub cwd: String,
@@ -258,10 +330,33 @@ pub struct AgentOptions {
     pub control: Option<RunControl>,
     /// Bounded timeout applied to [`CommandExecutor::teardown`] on exit.
     pub teardown_timeout: Duration,
+    /// When `true` (default) and `max_steps > 1`, attaches a penultimate-turn `step_budget_notice`
+    /// and sets [`ToolChoicePolicy::FinishOnly`] on the final step (`step == max_steps`).
+    pub enforce_final_step_finish: bool,
+    /// Optional heartbeat interval for [`CommandExecutor::keep_alive`] during model queries.
+    pub keep_alive_interval: Option<Duration>,
+    /// Optional observer invoked right after each [`TurnReceipt`] is recorded (before validation).
+    pub receipt_observer: Option<Arc<dyn TurnReceiptObserver>>,
+}
+
+impl std::fmt::Debug for AgentOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentOptions")
+            .field("task", &self.task)
+            .field("cwd", &self.cwd)
+            .field("model", &self.model)
+            .field("max_steps", &self.max_steps)
+            .field("max_output_tokens", &self.max_output_tokens)
+            .field("reasoning_effort", &self.reasoning_effort)
+            .field("run_id", &self.run_id)
+            .field("enforce_final_step_finish", &self.enforce_final_step_finish)
+            .field("keep_alive_interval", &self.keep_alive_interval)
+            .finish()
+    }
 }
 
 impl AgentOptions {
-    /// Creates options with sensible defaults (`max_steps = 20`).
+    /// Creates options with sensible defaults (`max_steps = 20`, `enforce_final_step_finish = true`).
     pub fn new(
         task: impl Into<String>,
         cwd: impl Into<String>,
@@ -281,7 +376,25 @@ impl AgentOptions {
             run_id: None,
             control: None,
             teardown_timeout: DEFAULT_TEARDOWN_TIMEOUT,
+            enforce_final_step_finish: true,
+            keep_alive_interval: None,
+            receipt_observer: None,
         }
+    }
+
+    pub fn with_enforce_final_step_finish(mut self, enforce: bool) -> Self {
+        self.enforce_final_step_finish = enforce;
+        self
+    }
+
+    pub fn with_keep_alive_interval(mut self, interval: Duration) -> Self {
+        self.keep_alive_interval = Some(interval);
+        self
+    }
+
+    pub fn with_receipt_observer(mut self, observer: Arc<dyn TurnReceiptObserver>) -> Self {
+        self.receipt_observer = Some(observer);
+        self
     }
 
     pub fn with_max_steps(mut self, max_steps: u32) -> Self {
@@ -433,12 +546,23 @@ async fn run_code_agent_inner(
             break;
         }
 
+        let next_step = state.steps + 1;
+        let is_final_step = options.enforce_final_step_finish
+            && options.max_steps > 1
+            && next_step == options.max_steps;
+        let tool_choice = if is_final_step {
+            Some(ToolChoicePolicy::FinishOnly)
+        } else {
+            None
+        };
+
         let request = TurnRequest {
             model: options.model.clone(),
             channels: state.channels.clone(),
             items: state.items.clone(),
             max_output_tokens: options.max_output_tokens,
             reasoning_effort: options.reasoning_effort,
+            tool_choice,
             metadata: options.metadata.clone(),
         };
 
@@ -461,7 +585,14 @@ async fn run_code_agent_inner(
         )
         .await?;
 
-        let response = match effects.model.query(&request).await {
+        let response = match query_with_keep_alive_and_cancel(
+            effects,
+            &request,
+            &control,
+            options.keep_alive_interval,
+        )
+        .await
+        {
             Ok(resp) => resp,
             Err(AfcError::Cancelled(msg)) => {
                 state.status = RunStatus::Cancelled;
@@ -475,7 +606,7 @@ async fn run_code_agent_inner(
 
         // Record turn receipt BEFORE terminal status / output validation so usage and
         // provenance are always accounted for even if the turn is incomplete or invalid.
-        state.receipts.push(TurnReceipt {
+        let receipt = TurnReceipt {
             step: state.steps,
             model: response.model.clone(),
             provider: response.provider.clone(),
@@ -483,7 +614,14 @@ async fn run_code_agent_inner(
             charter_receipt: response.charter_receipt.clone(),
             usage: response.usage.clone(),
             stop_reason: response.stop_reason.clone(),
-        });
+        };
+        state.receipts.push(receipt.clone());
+
+        if let Some(observer) = &options.receipt_observer
+            && let Err(err) = observer.on_receipt(&receipt)
+        {
+            return fail_and_persist(&mut state, effects, &mut event_seq, err).await;
+        }
 
         // Fail-closed model confirmation: never accept a silent model substitution.
         if response.model != options.model {
@@ -565,6 +703,15 @@ async fn run_code_agent_inner(
                 return fail_and_persist(&mut state, effects, &mut event_seq, err).await;
             }
         };
+
+        // Enforce ToolChoicePolicy::FinishOnly on the final step (receipt is already recorded).
+        if is_final_step && parsed.calls.iter().any(|c| !c.tool.is_finish()) {
+            let err = AfcError::InvalidProtocol(
+                "final step requires finish tool (ToolChoicePolicy::FinishOnly); exec is disallowed"
+                    .to_string(),
+            );
+            return fail_and_persist(&mut state, effects, &mut event_seq, err).await;
+        }
 
         // Reject any call_id already seen in prior history.
         let prior_call_ids: HashSet<&str> = state
@@ -778,6 +925,14 @@ async fn run_code_agent_inner(
                         "input_tokens": cum_in, "output_tokens": cum_out,
                         "elapsed_secs": run_started.elapsed().as_secs()
                     });
+                    if options.enforce_final_step_finish
+                        && options.max_steps > 1
+                        && state.steps + 1 == options.max_steps
+                    {
+                        output_value["step_budget_notice"] = json!(
+                            "Final step next: exec will be disabled (ToolChoicePolicy::FinishOnly). Call finish on the next turn."
+                        );
+                    }
                     state.items.push(TurnItem::ToolResult {
                         call_id: call.call_id.clone(),
                         output: output_value,
@@ -879,6 +1034,46 @@ async fn fail_and_persist(
     )
     .await;
     Err(err)
+}
+
+async fn query_with_keep_alive_and_cancel(
+    effects: &AgentEffects,
+    request: &TurnRequest,
+    control: &RunControl,
+    keep_alive_interval: Option<Duration>,
+) -> AfcResult<TurnResponse> {
+    let query_fut = effects.model.query(request);
+    tokio::pin!(query_fut);
+
+    if let Some(interval) = keep_alive_interval.filter(|d| !d.is_zero()) {
+        let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                biased;
+                _ = control.wait_cancelled() => {
+                    return Err(AfcError::Cancelled(
+                        "run cancelled while awaiting model".to_string(),
+                    ));
+                }
+                res = &mut query_fut => return res,
+                _ = ticker.tick() => {
+                    let _ = effects.executor.keep_alive().await;
+                }
+            }
+        }
+    } else {
+        tokio::select! {
+            biased;
+            _ = control.wait_cancelled() => {
+                Err(AfcError::Cancelled(
+                    "run cancelled while awaiting model".to_string(),
+                ))
+            }
+            res = &mut query_fut => res,
+        }
+    }
 }
 
 async fn emit_and_log(

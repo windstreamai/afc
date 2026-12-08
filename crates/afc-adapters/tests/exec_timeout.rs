@@ -75,6 +75,7 @@ fn timeout_schemas_and_roundtrips_all_providers() {
                 }],
                 max_output_tokens: Some(100),
                 reasoning_effort: None,
+                tool_choice: None,
                 metadata: Default::default(),
             };
             request.items.extend(decoded.items);

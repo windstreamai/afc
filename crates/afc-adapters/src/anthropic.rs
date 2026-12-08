@@ -3,9 +3,9 @@ use crate::transport::{
     EndpointPolicy, HttpRequest, HttpTransport, ReqwestTransport, TransportError,
 };
 use afc_core::{
-    AfcError, AfcResult, ModelClient, ReasoningEffort, Role, StopReason, TokenUsage, TurnItem,
-    TurnRequest, TurnResponse, async_trait, exec_tool_json_schema, finish_tool_json_schema,
-    validate_turn_request,
+    AfcError, AfcResult, FINISH_TOOL_NAME, ModelClient, ReasoningEffort, Role, StopReason,
+    TokenUsage, ToolChoicePolicy, TurnItem, TurnRequest, TurnResponse, async_trait,
+    exec_tool_json_schema, finish_tool_json_schema, validate_turn_request,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -228,7 +228,13 @@ pub fn encode_anthropic_request(
             .unwrap()
             .push(block);
     }
-    let tools: Vec<Value> = [exec_tool_json_schema(), finish_tool_json_schema()]
+    let finish_only = request.tool_choice == Some(ToolChoicePolicy::FinishOnly);
+    let schemas: Vec<Value> = if finish_only {
+        vec![finish_tool_json_schema()]
+    } else {
+        vec![exec_tool_json_schema(), finish_tool_json_schema()]
+    };
+    let tools: Vec<Value> = schemas
         .into_iter()
         .map(|t| {
             let mut schema = t["parameters"].clone();
@@ -245,7 +251,12 @@ pub fn encode_anthropic_request(
             json!({"name":t["name"],"description":t["description"],"input_schema":schema})
         })
         .collect();
-    let mut body = json!({"model":request.model,"system":system,"messages":messages,"max_tokens":max,"tools":tools,"tool_choice":{"type":"any"}});
+    let initial_tool_choice = if finish_only {
+        json!({"type": "tool", "name": FINISH_TOOL_NAME})
+    } else {
+        json!({"type": "any"})
+    };
+    let mut body = json!({"model":request.model,"system":system,"messages":messages,"max_tokens":max,"tools":tools,"tool_choice":initial_tool_choice});
     apply_thinking(
         &mut body,
         request.reasoning_effort,

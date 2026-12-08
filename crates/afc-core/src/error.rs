@@ -58,6 +58,21 @@ pub enum AfcError {
     #[error("execution error: {0}")]
     Execution(String),
 
+    /// Read-only scout or review worker mutated the workspace.
+    #[error("read-only violation ({} path(s)): {message}", modified_paths.len())]
+    ReadOnlyViolation {
+        modified_paths: Vec<String>,
+        message: String,
+    },
+
+    /// Parallel slice worker modified one or more paths outside its assigned `owned_paths`.
+    #[error("slice scope violation in '{slice_id}' ({} path(s)): {message}", out_of_scope_paths.len())]
+    SliceScopeViolation {
+        slice_id: String,
+        out_of_scope_paths: Vec<String>,
+        message: String,
+    },
+
     /// Underlying filesystem or OS I/O error.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -85,6 +100,8 @@ impl AfcError {
                 retryable: false, ..
             } => "transport_error",
             Self::Execution(_) => "execution_error",
+            Self::ReadOnlyViolation { .. } => "read_only_violation",
+            Self::SliceScopeViolation { .. } => "slice_scope_violation",
             Self::Io(_) => "io_error",
             Self::Cancelled(_) => "cancelled",
         }
@@ -96,6 +113,7 @@ impl AfcError {
             Self::InvalidProtocol(_) | Self::UnsupportedReasoningEffort { .. } => 400,
             Self::Unauthorized(_) => 401,
             Self::CharterDenied(_) => 403,
+            Self::ReadOnlyViolation { .. } | Self::SliceScopeViolation { .. } => 409,
             Self::BudgetExceeded { .. } => 413,
             Self::Cancelled(_) => 499,
             Self::ModelMismatch { .. }

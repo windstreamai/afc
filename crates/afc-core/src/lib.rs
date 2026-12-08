@@ -22,13 +22,14 @@ pub mod ir;
 pub mod protocol;
 pub mod redact;
 pub mod store;
+pub mod swarm;
 
 pub use async_trait::async_trait;
 
 pub use agent::{
     AdvisoryReviewer, AgentEffects, AgentOptions, AlwaysApprove, AlwaysDeny, ApprovalGate,
     CollectingEventSink, CommandExecutor, DEFAULT_TEARDOWN_TIMEOUT, EventSink, ModelClient,
-    NoopEventSink, RunControl, run_code_agent, teardown_executor,
+    NoopEventSink, RunControl, TurnReceiptObserver, run_code_agent, teardown_executor,
 };
 pub use approval::PromptApprovalGate;
 pub use error::{AfcError, AfcResult};
@@ -39,7 +40,8 @@ pub use exec::{
 };
 pub use ir::{
     AssistantPhase, CharterReceiptRef, CodeToolCall, FinishPayload, PromptChannels,
-    ReasoningEffort, Role, StopReason, TokenUsage, TurnItem, TurnRequest, TurnResponse,
+    ReasoningEffort, Role, StopReason, TokenUsage, ToolChoicePolicy, TurnItem, TurnRequest,
+    TurnResponse,
 };
 pub use protocol::{
     CONTRACT_VERSION, EXEC_TOOL_NAME, FINISH_TOOL_NAME, MAX_CALL_ID_LEN, MAX_CHANGED_FILES,
@@ -55,4 +57,11 @@ pub use redact::{
 pub use store::{
     AdvisoryReview, AdvisoryVerdict, AgentEvent, JsonRunStore, MemoryRunStore, RUN_STATE_VERSION,
     RecordedReview, RunEventRecord, RunState, RunStatus, RunStore, TurnReceipt,
+};
+pub use swarm::{
+    DEFAULT_MAX_PARALLEL_WORKERS, HARD_MAX_PARALLEL_WORKERS, ModelValidator, ReadOnlyGuardExecutor,
+    SandboxFactory, ScoutReport, ScoutSandbox, ScoutTarget, SliceDiff, SliceOutcome, SliceSandbox,
+    SwarmConfig, SwarmEffects, SwarmPlan, SwarmReceipt, SwarmRunner, SwarmSlice, SwarmTokenBudget,
+    WorkspaceDigestGuard, WorktreeSandboxFactory, parse_swarm_plan, path_matches_owned_pattern,
+    validate_disjoint_slices, validate_slice_scope,
 };

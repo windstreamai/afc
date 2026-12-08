@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use afc_core::{
     AfcError, AfcResult, AssistantPhase, CodeToolCall, EXEC_TOOL_NAME, FINISH_TOOL_NAME,
-    FinishPayload, ModelClient, ReasoningEffort, Role, StopReason, TokenUsage, TurnItem,
-    TurnRequest, TurnResponse, async_trait, exec_tool_json_schema, finish_tool_json_schema,
-    parse_turn_output, validate_turn_request,
+    FinishPayload, ModelClient, ReasoningEffort, Role, StopReason, TokenUsage, ToolChoicePolicy,
+    TurnItem, TurnRequest, TurnResponse, async_trait, exec_tool_json_schema,
+    finish_tool_json_schema, parse_turn_output, validate_turn_request,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -172,6 +172,14 @@ pub fn encode_responses_request(
         }
     }
 
+    let tool_choice = match request.tool_choice {
+        Some(ToolChoicePolicy::FinishOnly) => json!({
+            "type": "function",
+            "name": FINISH_TOOL_NAME,
+        }),
+        None | Some(ToolChoicePolicy::Any) => json!("required"),
+    };
+
     let mut body = json!({
         "model": request.model,
         "instructions": instructions,
@@ -180,7 +188,7 @@ pub fn encode_responses_request(
         "stream": false,
         "max_output_tokens": max_output_tokens,
         "tools": [exec_tool_json_schema(), finish_tool_json_schema()],
-        "tool_choice": "required",
+        "tool_choice": tool_choice,
         "parallel_tool_calls": false,
         "include": ["reasoning.encrypted_content"],
     });

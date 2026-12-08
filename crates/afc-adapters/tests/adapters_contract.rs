@@ -58,6 +58,7 @@ fn sample_request(
         }],
         max_output_tokens: Some(2048),
         reasoning_effort: effort,
+        tool_choice: None,
         metadata: BTreeMap::new(),
     }
 }

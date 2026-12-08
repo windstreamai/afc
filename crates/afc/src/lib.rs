@@ -40,12 +40,18 @@ pub use afc_charter::{
 pub use afc_core::{
     AdvisoryReview, AdvisoryReviewer, AdvisoryVerdict, AfcError, AfcResult, AgentEffects,
     AgentEvent, AgentOptions, AlwaysApprove, AlwaysDeny, ApprovalGate, CharterReceiptRef,
-    CodeToolCall, CollectingEventSink, CommandExecutor, DEFAULT_TEARDOWN_TIMEOUT, EventSink,
-    FinishPayload, JsonRunStore, MemoryRunStore, ModelClient, NoopEventSink, Observation,
-    PromptApprovalGate, PromptChannels, ReasoningEffort, RunControl, RunState, RunStatus, RunStore,
-    SecretRedactor, ShellExecutor, ShellExecutorConfig, StopReason, TokenUsage, TurnItem,
-    TurnReceipt, TurnRequest, TurnResponse, WrapperExecutor, WrapperExecutorConfig, async_trait,
-    code_space_protocol_prompt, run_code_agent, split_shell_words, teardown_executor,
+    CodeToolCall, CollectingEventSink, CommandExecutor, DEFAULT_MAX_PARALLEL_WORKERS,
+    DEFAULT_TEARDOWN_TIMEOUT, EventSink, FinishPayload, HARD_MAX_PARALLEL_WORKERS, JsonRunStore,
+    MemoryRunStore, ModelClient, NoopEventSink, Observation, PromptApprovalGate, PromptChannels,
+    ReadOnlyGuardExecutor, ReasoningEffort, RunControl, RunState, RunStatus, RunStore,
+    SandboxFactory, ScoutReport, ScoutSandbox, ScoutTarget, SecretRedactor, ShellExecutor,
+    ShellExecutorConfig, SliceDiff, SliceOutcome, SliceSandbox, StopReason, SwarmConfig,
+    SwarmEffects, SwarmPlan, SwarmReceipt, SwarmRunner, SwarmSlice, SwarmTokenBudget, TokenUsage,
+    ToolChoicePolicy, TurnItem, TurnReceipt, TurnReceiptObserver, TurnRequest, TurnResponse,
+    WorkspaceDigestGuard, WorktreeSandboxFactory, WrapperExecutor, WrapperExecutorConfig,
+    async_trait, code_space_protocol_prompt, parse_swarm_plan, path_matches_owned_pattern,
+    run_code_agent, split_shell_words, teardown_executor, validate_disjoint_slices,
+    validate_slice_scope,
 };
 
 /// Bridges an [`afc_charter::CommandReviewer`] onto [`afc_core::AdvisoryReviewer`].
@@ -123,6 +129,7 @@ pub struct CodeSpaceRunner {
     max_steps: u32,
     max_output_tokens: Option<u32>,
     reasoning_effort: Option<ReasoningEffort>,
+    keep_alive_interval: Option<Duration>,
     metadata: BTreeMap<String, String>,
     run_id: Option<String>,
     control: Option<RunControl>,
@@ -157,6 +164,7 @@ impl CodeSpaceRunner {
             max_steps: 20,
             max_output_tokens: None,
             reasoning_effort: None,
+            keep_alive_interval: None,
             metadata: BTreeMap::new(),
             run_id: None,
             control: None,
@@ -237,6 +245,11 @@ impl CodeSpaceRunner {
 
     pub fn with_reasoning_effort(mut self, effort: ReasoningEffort) -> Self {
         self.reasoning_effort = Some(effort);
+        self
+    }
+
+    pub fn with_keep_alive_interval(mut self, interval: Duration) -> Self {
+        self.keep_alive_interval = Some(interval);
         self
     }
 
@@ -362,6 +375,7 @@ impl CodeSpaceRunner {
             AgentOptions::new(task, cwd_str, &self.model, channels).with_max_steps(self.max_steps);
         options.max_output_tokens = self.max_output_tokens;
         options.reasoning_effort = self.reasoning_effort;
+        options.keep_alive_interval = self.keep_alive_interval;
         options.charter_receipt = client_charter_receipt;
         options.metadata = self.metadata.clone();
         options.run_id = self.run_id.clone();
@@ -377,6 +391,309 @@ impl CodeSpaceRunner {
         };
 
         Ok((options, effects))
+    }
+}
+
+/// High-level facade for the 4-phase bounded Swarm execution layer (`RFC 0003`).
+///
+/// Wires [`CharterSpec`] fail-closed model verification (for lead, worker, and optional
+/// reviewer models), 3-channel prompt composition (`PromptComposer`), ancestor `AGENTS.md`
+/// loading, [`WorktreeSandboxFactory`], and [`SwarmRunner`].
+pub struct SwarmSpaceRunner {
+    cwd: PathBuf,
+    lead_model: String,
+    worker_model: String,
+    reviewer_model: Option<String>,
+    lead_client: Arc<dyn ModelClient>,
+    worker_client: Arc<dyn ModelClient>,
+    reviewer_client: Option<Arc<dyn ModelClient>>,
+    approval: Arc<dyn ApprovalGate>,
+    sandbox_factory: Option<Arc<dyn SandboxFactory>>,
+    store: Option<Arc<dyn RunStore>>,
+    events: Option<Arc<dyn EventSink>>,
+    charter: Option<CharterSpec>,
+    authority_mode: CharterAuthorityMode,
+    extra_instructions_path: Option<PathBuf>,
+    redactor: SecretRedactor,
+    max_exec_timeout: Duration,
+    scout_targets: Vec<ScoutTarget>,
+    max_parallel_workers: usize,
+    scout_max_steps: u32,
+    slice_max_steps: u32,
+    integration_max_steps: u32,
+    max_output_tokens: Option<u32>,
+    max_total_tokens: Option<u64>,
+    reasoning_effort: Option<ReasoningEffort>,
+    keep_alive_interval: Option<Duration>,
+    control: Option<RunControl>,
+}
+
+impl SwarmSpaceRunner {
+    pub fn new(
+        cwd: impl Into<PathBuf>,
+        lead_model: impl Into<String>,
+        worker_model: impl Into<String>,
+        lead_client: Arc<dyn ModelClient>,
+        worker_client: Arc<dyn ModelClient>,
+        approval: Arc<dyn ApprovalGate>,
+    ) -> Self {
+        Self {
+            cwd: cwd.into(),
+            lead_model: lead_model.into(),
+            worker_model: worker_model.into(),
+            reviewer_model: None,
+            lead_client,
+            worker_client,
+            reviewer_client: None,
+            approval,
+            sandbox_factory: None,
+            store: None,
+            events: None,
+            charter: None,
+            authority_mode: CharterAuthorityMode::ClientBundled,
+            extra_instructions_path: None,
+            redactor: SecretRedactor::new(),
+            max_exec_timeout: afc_core::DEFAULT_MAX_EXEC_TIMEOUT,
+            scout_targets: Vec::new(),
+            max_parallel_workers: DEFAULT_MAX_PARALLEL_WORKERS,
+            scout_max_steps: 5,
+            slice_max_steps: 12,
+            integration_max_steps: 4,
+            max_output_tokens: None,
+            max_total_tokens: None,
+            reasoning_effort: Some(ReasoningEffort::Medium),
+            keep_alive_interval: None,
+            control: None,
+        }
+    }
+
+    pub fn with_reviewer(mut self, model: impl Into<String>, client: Arc<dyn ModelClient>) -> Self {
+        self.reviewer_model = Some(model.into());
+        self.reviewer_client = Some(client);
+        self
+    }
+
+    pub fn with_charter(
+        mut self,
+        charter: CharterSpec,
+        authority_mode: CharterAuthorityMode,
+    ) -> Self {
+        self.charter = Some(charter);
+        self.authority_mode = authority_mode;
+        self
+    }
+
+    pub fn with_sandbox_factory(mut self, factory: Arc<dyn SandboxFactory>) -> Self {
+        self.sandbox_factory = Some(factory);
+        self
+    }
+
+    pub fn with_store(mut self, store: Arc<dyn RunStore>) -> Self {
+        self.store = Some(store);
+        self
+    }
+
+    pub fn with_events(mut self, events: Arc<dyn EventSink>) -> Self {
+        self.events = Some(events);
+        self
+    }
+
+    pub fn with_redactor(mut self, redactor: SecretRedactor) -> Self {
+        self.redactor = redactor;
+        self
+    }
+
+    pub fn with_max_exec_timeout(mut self, timeout: Duration) -> Self {
+        self.max_exec_timeout = timeout;
+        self
+    }
+
+    pub fn with_scout_targets(mut self, targets: Vec<ScoutTarget>) -> Self {
+        self.scout_targets = targets;
+        self
+    }
+
+    pub fn with_max_parallel_workers(mut self, max: usize) -> Self {
+        self.max_parallel_workers = max.clamp(1, HARD_MAX_PARALLEL_WORKERS);
+        self
+    }
+
+    pub fn with_scout_max_steps(mut self, steps: u32) -> Self {
+        self.scout_max_steps = steps.max(1);
+        self
+    }
+
+    pub fn with_slice_max_steps(mut self, steps: u32) -> Self {
+        self.slice_max_steps = steps.max(1);
+        self
+    }
+
+    pub fn with_integration_max_steps(mut self, steps: u32) -> Self {
+        self.integration_max_steps = steps.max(1);
+        self
+    }
+
+    pub fn with_max_output_tokens(mut self, tokens: u32) -> Self {
+        self.max_output_tokens = Some(tokens);
+        self
+    }
+
+    pub fn with_max_total_tokens(mut self, tokens: u64) -> Self {
+        self.max_total_tokens = Some(tokens);
+        self
+    }
+
+    pub fn with_reasoning_effort(mut self, effort: Option<ReasoningEffort>) -> Self {
+        self.reasoning_effort = effort;
+        self
+    }
+
+    pub fn with_keep_alive_interval(mut self, interval: Duration) -> Self {
+        self.keep_alive_interval = Some(interval);
+        self
+    }
+
+    pub fn with_control(mut self, control: RunControl) -> Self {
+        self.control = Some(control);
+        self
+    }
+
+    pub async fn run(&self, task: impl Into<String>) -> AfcResult<SwarmReceipt> {
+        let model_validator: Option<afc_core::ModelValidator> = if let Some(charter) = &self.charter
+        {
+            charter
+                .validate()
+                .map_err(|err| AfcError::InvalidProtocol(format!("invalid charter spec: {err}")))?;
+            let charter_clone = charter.clone();
+            Some(Arc::new(move |model: &str| {
+                if charter_clone.permits_model(model) {
+                    Ok(())
+                } else {
+                    Err(AfcError::CharterDenied(format!(
+                        "model '{model}' is not permitted by charter '{}' revision '{}'",
+                        charter_clone.id, charter_clone.revision
+                    )))
+                }
+            }))
+        } else {
+            None
+        };
+
+        let cwd_str = self.cwd.to_string_lossy().into_owned();
+        let protocol = code_space_protocol_prompt(&cwd_str, None);
+        let rendered_instructions =
+            load_project_instructions_rendered(&self.cwd, self.extra_instructions_path.as_deref())
+                .map_err(|err| {
+                    AfcError::InvalidProtocol(format!("failed loading project instructions: {err}"))
+                })?;
+        let project_context = if rendered_instructions.trim().is_empty() {
+            None
+        } else {
+            Some(rendered_instructions)
+        };
+
+        let (channels, charter_receipt) = match (self.authority_mode, &self.charter) {
+            (CharterAuthorityMode::ClientBundled, Some(charter)) => {
+                let composed = PromptComposer::compose_local(charter, protocol, project_context)
+                    .map_err(|err| {
+                        AfcError::InvalidProtocol(format!("failed composing 3 channels: {err}"))
+                    })?;
+                let receipt_ref = composed.charter_receipt.map(|r| CharterReceiptRef {
+                    id: r.id,
+                    revision: r.revision,
+                    sha256: Some(r.sha256),
+                });
+                (
+                    PromptChannels::new(
+                        composed.charter,
+                        composed.protocol,
+                        composed.project_context,
+                    ),
+                    receipt_ref,
+                )
+            }
+            (CharterAuthorityMode::ServerResolved, maybe_charter) => {
+                let composed = PromptComposer::compose_for_server_resolved(
+                    protocol,
+                    project_context,
+                    maybe_charter.as_ref(),
+                )
+                .map_err(|err| {
+                    AfcError::InvalidProtocol(format!("failed composing 3 channels: {err}"))
+                })?;
+                (
+                    PromptChannels::new(
+                        composed.charter,
+                        composed.protocol,
+                        composed.project_context,
+                    ),
+                    None,
+                )
+            }
+            (CharterAuthorityMode::ClientBundled, None) => (
+                PromptChannels::without_charter(protocol, project_context),
+                None,
+            ),
+        };
+
+        let mut config = SwarmConfig::new(
+            task,
+            cwd_str,
+            &self.lead_model,
+            &self.worker_model,
+            channels,
+        )
+        .with_scout_targets(self.scout_targets.clone())
+        .with_max_parallel_workers(self.max_parallel_workers)
+        .with_scout_max_steps(self.scout_max_steps)
+        .with_slice_max_steps(self.slice_max_steps)
+        .with_integration_max_steps(self.integration_max_steps)
+        .with_reasoning_effort(self.reasoning_effort);
+
+        if let Some(rm) = &self.reviewer_model {
+            config = config.with_reviewer_model(rm.clone());
+        }
+        if let Some(cr) = charter_receipt {
+            config = config.with_charter_receipt(cr);
+        }
+        if let Some(tokens) = self.max_output_tokens {
+            config.max_output_tokens = Some(tokens);
+        }
+        if let Some(max_total) = self.max_total_tokens {
+            config = config.with_max_total_tokens(max_total);
+        }
+        if let Some(interval) = self.keep_alive_interval {
+            config = config.with_keep_alive_interval(interval);
+        }
+        if let Some(control) = self.control.clone() {
+            config = config.with_control(control);
+        }
+
+        let sandbox_factory: Arc<dyn SandboxFactory> = match &self.sandbox_factory {
+            Some(f) => Arc::clone(f),
+            None => Arc::new(
+                WorktreeSandboxFactory::new(&self.cwd)
+                    .with_redactor(self.redactor.clone())
+                    .with_max_exec_timeout(self.max_exec_timeout),
+            ),
+        };
+        let store: Arc<dyn RunStore> = match &self.store {
+            Some(s) => Arc::clone(s),
+            None => Arc::new(MemoryRunStore::new()),
+        };
+
+        let effects = SwarmEffects {
+            lead_model: Arc::clone(&self.lead_client),
+            worker_model: Arc::clone(&self.worker_client),
+            reviewer_model: self.reviewer_client.clone(),
+            sandbox_factory,
+            approval: Arc::clone(&self.approval),
+            store,
+            events: self.events.clone(),
+            model_validator,
+        };
+
+        SwarmRunner::new(config, effects).run().await
     }
 }
 

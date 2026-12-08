@@ -26,8 +26,8 @@ use std::time::Duration;
 
 use afc_core::{
     AfcError, AfcResult, CodeToolCall, EXEC_TOOL_NAME, FINISH_TOOL_NAME, FinishPayload,
-    ModelClient, ReasoningEffort, Role, StopReason, TokenUsage, TurnItem, TurnRequest,
-    TurnResponse, async_trait, parse_turn_output, validate_turn_request,
+    ModelClient, ReasoningEffort, Role, StopReason, TokenUsage, ToolChoicePolicy, TurnItem,
+    TurnRequest, TurnResponse, async_trait, parse_turn_output, validate_turn_request,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -312,6 +312,11 @@ pub fn encode_gemini_request(
         );
     }
 
+    let allowed_functions: Vec<&str> = match request.tool_choice {
+        Some(ToolChoicePolicy::FinishOnly) => vec![FINISH_TOOL_NAME],
+        None | Some(ToolChoicePolicy::Any) => vec![EXEC_TOOL_NAME, FINISH_TOOL_NAME],
+    };
+
     Ok(json!({
         "systemInstruction": {
             "parts": system_parts,
@@ -326,7 +331,7 @@ pub fn encode_gemini_request(
         "toolConfig": {
             "functionCallingConfig": {
                 "mode": "ANY",
-                "allowedFunctionNames": [EXEC_TOOL_NAME, FINISH_TOOL_NAME],
+                "allowedFunctionNames": allowed_functions,
             },
         },
         "generationConfig": Value::Object(generation_config),
