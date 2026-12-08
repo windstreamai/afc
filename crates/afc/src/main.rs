@@ -125,11 +125,14 @@ enum Commands {
         /// Operator ceiling for model-requested exec timeouts in seconds (>= 1).
         #[arg(long, default_value_t = 1800, value_parser = clap::value_parser!(u64).range(1..))]
         max_exec_timeout_secs: u64,
-        /// Optional periodic executor keep-alive heartbeat interval in seconds (>= 1) while awaiting long model turns.
+        /// Optional aggregate total token ceiling across all turns/workers (>= 1).
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-        keep_alive_secs: Option<u64>,
+        max_total_tokens: Option<u64>,
         /// Enable the 4-phase bounded Swarm orchestrator (RFC 0003: scouts -> plan -> parallel worktree slices -> integration).
-        #[arg(long)]
+        #[arg(
+            long,
+            conflicts_with_all = ["exec_cmd", "exec_endpoint", "exec_teardown_endpoint"]
+        )]
         swarm: bool,
         /// Optional worker model provider for Swarm scouts and parallel slice builders (defaults to lead `--provider`).
         #[arg(long, value_enum, requires = "swarm")]
@@ -139,22 +142,10 @@ enum Commands {
         worker_model: Option<String>,
         /// Maximum concurrent Swarm workers (1..=16).
         #[arg(long, default_value_t = DEFAULT_MAX_PARALLEL_WORKERS as u16, requires = "swarm", value_parser = clap::value_parser!(u16).range(1..=16))]
-        max_parallel_workers: u16,
+        max_workers: u16,
         /// Target path hints for Phase 1 read-only Swarm scouts (repeatable).
         #[arg(long = "scout-path", requires = "swarm")]
         scout_paths: Vec<String>,
-        /// Maximum steps per Phase 1 Swarm scout (>= 1).
-        #[arg(long, default_value_t = 5, requires = "swarm", value_parser = clap::value_parser!(u32).range(1..))]
-        scout_max_steps: u32,
-        /// Maximum steps per Phase 3 Swarm slice worker (>= 1).
-        #[arg(long, default_value_t = 12, requires = "swarm", value_parser = clap::value_parser!(u32).range(1..))]
-        slice_max_steps: u32,
-        /// Maximum steps for Phase 4 Swarm lead integration (>= 1).
-        #[arg(long, default_value_t = 4, requires = "swarm", value_parser = clap::value_parser!(u32).range(1..))]
-        integration_max_steps: u32,
-        /// Optional aggregate total token ceiling across all Swarm workers (>= 1).
-        #[arg(long, requires = "swarm", value_parser = clap::value_parser!(u64).range(1..))]
-        max_total_tokens: Option<u64>,
         /// Delegate each approved command to a sandbox CLI wrapper (argv-split, no extra host shell),
         /// e.g. `"docker exec -i devbox /bin/bash -c"`.
         #[arg(long, conflicts_with = "exec_endpoint")]
@@ -357,16 +348,38 @@ fn print_swarm_summary(receipt: &SwarmReceipt, redactor: Option<&SecretRedactor>
     }
 }
 
+fn format_swarm_quiet_summary(receipt: &SwarmReceipt, redactor: Option<&SecretRedactor>) -> String {
+    let line = |text: &str| -> String {
+        let scrubbed = match redactor {
+            Some(r) => r.redact(text),
+            None => text.to_string(),
+        };
+        scrubbed
+            .replace("\r\n", " ")
+            .replace(['\n', '\r'], " ")
+            .trim()
+            .to_string()
+    };
+    let (summary, verified) = receipt
+        .integration_run
+        .as_ref()
+        .and_then(|r| r.finish.as_ref())
+        .map(|f| (line(&f.summary), line(&f.verification)))
+        .unwrap_or_else(|| (format!("{:?}", receipt.status), "none".to_string()));
+    format!(
+        "summary:  {summary}\nverified: {verified}\nswarm:    scouts={} slices={} tokens={}",
+        receipt.scout_reports.len(),
+        receipt.slice_outcomes.len(),
+        receipt.total_usage.effective_total()
+    )
+}
+
 struct SwarmCliOptions {
     enabled: bool,
     worker_provider: Option<ProviderArg>,
     worker_model: Option<String>,
-    max_parallel_workers: usize,
+    max_workers: usize,
     scout_paths: Vec<String>,
-    scout_max_steps: u32,
-    slice_max_steps: u32,
-    integration_max_steps: u32,
-    max_total_tokens: Option<u64>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -379,7 +392,7 @@ async fn run_live(
     max_output_tokens: Option<u32>,
     timeout_secs: u64,
     max_exec_timeout_secs: u64,
-    keep_alive_secs: Option<u64>,
+    max_total_tokens: Option<u64>,
     swarm_opts: SwarmCliOptions,
     exec_cmd: Option<String>,
     exec_endpoint: Option<String>,
@@ -516,25 +529,56 @@ async fn run_live(
             worker_client,
             approval,
         )
-        .with_charter(charter, CharterAuthorityMode::ClientBundled)
         .with_redactor(redactor.clone())
         .with_max_exec_timeout(Duration::from_secs(max_exec_timeout_secs))
         .with_scout_targets(scout_targets)
-        .with_max_parallel_workers(swarm_opts.max_parallel_workers)
-        .with_scout_max_steps(swarm_opts.scout_max_steps)
-        .with_slice_max_steps(swarm_opts.slice_max_steps)
-        .with_integration_max_steps(swarm_opts.integration_max_steps)
+        .with_max_parallel_workers(swarm_opts.max_workers)
+        .with_slice_max_steps(max_steps)
         .with_reasoning_effort(effort)
         .with_control(control.clone());
+
+        if let (Some(rev_provider), Some(rev_model)) = (reviewer_provider, reviewer_model) {
+            let rev_model = rev_model.trim().to_string();
+            if rev_model.is_empty() {
+                return Err("--reviewer-model must be non-empty".to_string());
+            }
+            if charter_path.is_none() && !charter.permits_model(&rev_model) {
+                charter.allowed_models.push(rev_model.clone());
+            }
+            if !charter.permits_model(&rev_model) {
+                return Err(format!(
+                    "reviewer model '{rev_model}' is not permitted by charter '{}' revision '{}'",
+                    charter.id, charter.revision
+                ));
+            }
+            let rev_api_key = if rev_provider == provider {
+                api_key.clone()
+            } else {
+                let rc = resolve_provider_credential(rev_provider.into(), &cred_options)?;
+                redactor.register_secret(rc.secret.clone());
+                rc.secret
+            };
+            let rev_client = build_provider_client(
+                rev_provider,
+                &rev_model,
+                &rev_api_key,
+                timeout,
+                reviewer_endpoint,
+                max_output_tokens,
+                retries,
+                &redactor,
+                json_output || quiet,
+            )?;
+            swarm_runner = swarm_runner.with_reviewer(rev_model, rev_client);
+        }
+
+        swarm_runner = swarm_runner.with_charter(charter, CharterAuthorityMode::ClientBundled);
 
         if let Some(tokens) = max_output_tokens {
             swarm_runner = swarm_runner.with_max_output_tokens(tokens);
         }
-        if let Some(max_total) = swarm_opts.max_total_tokens {
+        if let Some(max_total) = max_total_tokens {
             swarm_runner = swarm_runner.with_max_total_tokens(max_total);
-        }
-        if let Some(secs) = keep_alive_secs {
-            swarm_runner = swarm_runner.with_keep_alive_interval(Duration::from_secs(secs));
         }
         if let Some(dir) = output_dir {
             std::fs::create_dir_all(&dir)
@@ -558,6 +602,8 @@ async fn run_live(
             let out = serde_json::to_string_pretty(&receipt)
                 .map_err(|err| format!("failed to serialize swarm receipt: {err}"))?;
             println!("{}", redactor.redact(&out));
+        } else if quiet {
+            println!("{}", format_swarm_quiet_summary(&receipt, Some(&redactor)));
         } else {
             print_swarm_summary(&receipt, Some(&redactor));
         }
@@ -743,8 +789,8 @@ async fn run_live(
     if let Some(eff) = effort {
         runner = runner.with_reasoning_effort(eff);
     }
-    if let Some(secs) = keep_alive_secs {
-        runner = runner.with_keep_alive_interval(Duration::from_secs(secs));
+    if let Some(max_total) = max_total_tokens {
+        runner = runner.with_max_total_tokens(max_total);
     }
     if let Some(store) = &persisted_store {
         runner = runner.with_store(store.clone());
@@ -1168,16 +1214,12 @@ async fn main() -> ExitCode {
             max_output_tokens,
             timeout_secs,
             max_exec_timeout_secs,
-            keep_alive_secs,
+            max_total_tokens,
             swarm,
             worker_provider,
             worker_model,
-            max_parallel_workers,
+            max_workers,
             scout_paths,
-            scout_max_steps,
-            slice_max_steps,
-            integration_max_steps,
-            max_total_tokens,
             exec_cmd,
             exec_endpoint,
             exec_teardown_endpoint,
@@ -1214,17 +1256,13 @@ async fn main() -> ExitCode {
                 max_output_tokens,
                 timeout_secs,
                 max_exec_timeout_secs,
-                keep_alive_secs,
+                max_total_tokens,
                 SwarmCliOptions {
                     enabled: swarm,
                     worker_provider,
                     worker_model,
-                    max_parallel_workers: usize::from(max_parallel_workers),
+                    max_workers: usize::from(max_workers),
                     scout_paths,
-                    scout_max_steps,
-                    slice_max_steps,
-                    integration_max_steps,
-                    max_total_tokens,
                 },
                 exec_cmd,
                 exec_endpoint,
@@ -1423,6 +1461,95 @@ mod tests {
                 "test",
                 "--exec-teardown-endpoint",
                 "http://127.0.0.1:9000/teardown",
+                "task",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn swarm_cli_flags_and_conflicts() {
+        // --max-total-tokens works on single-agent runs without --swarm.
+        let single = Cli::try_parse_from([
+            "afc",
+            "run",
+            "--provider",
+            "gemini",
+            "--model",
+            "gemini-4-neon",
+            "--max-total-tokens",
+            "50000",
+            "task",
+        ])
+        .unwrap();
+        assert!(matches!(
+            single.command,
+            Commands::Run {
+                swarm: false,
+                max_total_tokens: Some(50000),
+                ..
+            }
+        ));
+
+        // --swarm accepts trimmed high-signal flags.
+        let sw = Cli::try_parse_from([
+            "afc",
+            "run",
+            "--provider",
+            "gemini",
+            "--model",
+            "gemini-4-neon",
+            "--swarm",
+            "--worker-model",
+            "gemini-4-hydrogen",
+            "--max-workers",
+            "3",
+            "--scout-path",
+            "crates/a",
+            "--scout-path",
+            "crates/b",
+            "--max-total-tokens",
+            "250000",
+            "task",
+        ])
+        .unwrap();
+        assert!(matches!(
+            sw.command,
+            Commands::Run {
+                swarm: true,
+                max_workers: 3,
+                max_total_tokens: Some(250000),
+                ..
+            }
+        ));
+
+        // --swarm conflicts fail-closed with --exec-cmd and --exec-endpoint.
+        assert!(
+            Cli::try_parse_from([
+                "afc",
+                "run",
+                "--provider",
+                "gemini",
+                "--model",
+                "gemini-4-neon",
+                "--swarm",
+                "--exec-cmd",
+                "docker exec -i devbox /bin/bash -c",
+                "task",
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "afc",
+                "run",
+                "--provider",
+                "gemini",
+                "--model",
+                "gemini-4-neon",
+                "--swarm",
+                "--exec-endpoint",
+                "http://127.0.0.1:9000/exec",
                 "task",
             ])
             .is_err()

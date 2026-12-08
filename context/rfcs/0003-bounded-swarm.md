@@ -86,15 +86,14 @@ Phase 4: Lead Integration & Optional Cross-Provider Review
 
 ## 5. CLI Support (`crates/afc`)
 
-`afc run` exposes opt-in swarm flags (preserving existing single-agent defaults when `--swarm` is omitted):
+`afc run` exposes a minimal, high-signal flag surface (preserving existing single-agent defaults when `--swarm` is omitted; per-phase step caps and `keep_alive_interval` remain on the Rust `SwarmConfig` / `AgentOptions` library APIs):
 
-- `--swarm` — enable the 4-phase bounded swarm orchestrator
+- `--swarm` — enable the 4-phase bounded swarm orchestrator (fails closed at parse time if combined with `--exec-cmd` or `--exec-endpoint`)
 - `--worker-provider <openai|gemini|anthropic>` / `--worker-model <MODEL>` — worker model for scouts and parallel slice builders (defaults to lead provider/model when omitted)
-- `--max-parallel-workers <N>` — parallel worker ceiling (default `4`)
+- `--max-workers <N>` — parallel worker ceiling (`1..=16`, default `4`)
 - `--scout-path <PATH>` (repeatable) — target directory/module hints for Phase 1 read-only scouts
-- `--scout-max-steps <N>` (default `5`), `--slice-max-steps <N>` (default `12`), `--integration-max-steps <N>` (default `4`)
-- `--max-total-tokens <N>` — aggregate swarm token budget ceiling
-- `--keep-alive-secs <N>` — optional executor heartbeat interval while awaiting model turns
+- `--max-total-tokens <N>` — aggregate token ceiling enforced across both single-agent `afc run` and `--swarm`
+- Existing `--max-steps`, `--reviewer-provider`/`--reviewer-model`, `--json`, and `-q`/`--quiet` are honored across both modes.
 
 ## 6. Offline Validation
 

@@ -128,6 +128,7 @@ pub struct CodeSpaceRunner {
     max_exec_timeout: Duration,
     max_steps: u32,
     max_output_tokens: Option<u32>,
+    max_total_tokens: Option<u64>,
     reasoning_effort: Option<ReasoningEffort>,
     keep_alive_interval: Option<Duration>,
     metadata: BTreeMap<String, String>,
@@ -163,6 +164,7 @@ impl CodeSpaceRunner {
             max_exec_timeout: afc_core::DEFAULT_MAX_EXEC_TIMEOUT,
             max_steps: 20,
             max_output_tokens: None,
+            max_total_tokens: None,
             reasoning_effort: None,
             keep_alive_interval: None,
             metadata: BTreeMap::new(),
@@ -240,6 +242,11 @@ impl CodeSpaceRunner {
 
     pub fn with_max_output_tokens(mut self, max_output_tokens: u32) -> Self {
         self.max_output_tokens = Some(max_output_tokens);
+        self
+    }
+
+    pub fn with_max_total_tokens(mut self, max_total_tokens: u64) -> Self {
+        self.max_total_tokens = Some(max_total_tokens);
         self
     }
 
@@ -379,7 +386,12 @@ impl CodeSpaceRunner {
         options.charter_receipt = client_charter_receipt;
         options.metadata = self.metadata.clone();
         options.run_id = self.run_id.clone();
-        options.control = self.control.clone();
+        let control = self.control.clone().unwrap_or_default();
+        options.control = Some(control.clone());
+        if let Some(max_total) = self.max_total_tokens {
+            options.receipt_observer =
+                Some(Arc::new(SwarmTokenBudget::new(Some(max_total), control)));
+        }
 
         let effects = AgentEffects {
             model: Arc::clone(&self.model_client),
