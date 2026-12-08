@@ -14,44 +14,47 @@ fn cli_run_help_documents_flags_and_has_no_api_key_flag() {
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     for expected in [
-        "--provider",
-        "--model",
+        "-m, --model",
         "--effort",
-        "--no-effort",
-        "--cwd",
-        "--max-steps",
-        "--max-output-tokens",
-        "--retries",
-        "--timeout-secs",
-        "--max-exec-timeout-secs",
-        "--exec-cmd",
-        "--exec-endpoint",
-        "--exec-teardown-endpoint",
-        "--endpoint",
-        "--charter",
-        "--output-dir",
-        "--keychain-service",
-        "--no-keychain",
-        "--yes",
+        "-C, --cwd",
+        "-y, --yes",
+        "-q, --quiet",
         "--json",
+        "--output-dir",
+        "--read-only",
+        "--allow-path",
+        "--worktree",
+        "--board",
+        "--as",
+        "--exec-cmd",
+        "--max-steps",
+        "--max-tokens",
+        "--charter",
     ] {
         assert!(
             stdout.contains(expected),
             "expected '{expected}' in `afc run --help`, got:\n{stdout}"
         );
     }
-    assert!(
-        !stdout.contains("--api-key"),
-        "CLI must NEVER expose an --api-key flag"
-    );
+    for hidden_or_forbidden in [
+        "--api-key",
+        "--reviewer-api-key",
+        "--no-keychain",
+        "--keychain-service",
+        "--exec-teardown-endpoint",
+        "--reviewer-provider",
+    ] {
+        assert!(
+            !stdout.contains(hidden_or_forbidden),
+            "flag '{hidden_or_forbidden}' must not appear in default `afc run --help`:\n{stdout}"
+        );
+    }
 
     // Passing --api-key must be rejected by clap.
     let bad = afc_bin()
         .args([
             "run",
-            "--provider",
-            "openai",
-            "--model",
+            "-m",
             "gpt-6-astra",
             "--api-key",
             "sk-should-fail",
@@ -395,15 +398,19 @@ fn reviewer_flags_require_complete_configuration() {
     }
     let help = afc_bin().args(["run", "--help"]).output().unwrap();
     let help = String::from_utf8_lossy(&help.stdout);
-    for flag in [
-        "--reviewer-provider",
-        "--reviewer-model",
-        "--reviewer-effort",
-        "--reviewer-endpoint",
-    ] {
-        assert!(help.contains(flag));
-    }
     assert!(!help.contains("--reviewer-api-key"));
+    let bad_rev_key = afc_bin()
+        .args([
+            "run",
+            "-m",
+            "gpt-6-astra",
+            "--reviewer-api-key",
+            "sk-nope",
+            "task",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_rev_key.status.success());
 }
 
 #[test]
@@ -1137,4 +1144,174 @@ fn cli_run_ingests_varlock_env_sensitive_secrets_and_strips_blob_from_exec() {
         !second_req_body.contains("has_blob=yes"),
         "__VARLOCK_ENV must be stripped from exec subprocess: {second_req_body}"
     );
+}
+
+#[test]
+fn cli_run_consolidated_model_slug_end_to_end_offline() {
+    let openai_finish = serde_json::json!({
+        "id": "resp_slug",
+        "model": "gpt-6-astra",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "call_slug_1",
+            "name": "finish",
+            "arguments": "{\"summary\":\"completed with agy slug\",\"verification\":\"checked wire request\",\"changed_files\":[]}"
+        }],
+        "usage": { "input_tokens": 20, "output_tokens": 10 }
+    })
+    .to_string();
+
+    let (oai_base, oai_reqs, oai_handle) =
+        spawn_local_http_server(vec![("200 OK".into(), openai_finish)]);
+
+    let out = afc_bin()
+        .env("OPENAI_API_KEY", "sk-stub-slug-key")
+        .args([
+            "run",
+            "--no-keychain",
+            "-m",
+            "gpt-6-astra-high",
+            "--endpoint",
+            &format!("{oai_base}/v1/responses"),
+            "-yq",
+            "verify agy model slug",
+        ])
+        .output()
+        .expect("run afc -m gpt-6-astra-high");
+    oai_handle.join().unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_three_lines(&stdout, ["summary:  ", "verified: ", "files:    "]);
+
+    let req_json: serde_json::Value =
+        serde_json::from_str(&oai_reqs.lock().unwrap()[0].2).expect("valid JSON request");
+    assert_eq!(req_json["model"], "gpt-6-astra");
+    assert_eq!(req_json["reasoning"]["effort"], "high");
+
+    // Ambiguous bare model without provider prefix fails closed before network.
+    let bad = run_env_cmd()
+        .args(["run", "--no-keychain", "-m", "ambiguous-custom-model", "t"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("cannot infer provider"));
+}
+
+#[test]
+fn cli_board_subcommand_post_claim_read_release_and_redaction_offline() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let board_file = tmp.path().join("board.jsonl");
+    let board = board_file.to_str().unwrap();
+    let canary_secret = "sk-synthetic-board-secret-4422";
+
+    // 1. Post a brief mentioning @worker-1 while an active env secret is present.
+    let post_out = afc_bin()
+        .env("OPENAI_API_KEY", canary_secret)
+        .args([
+            "board",
+            "post",
+            "--board",
+            board,
+            "--as",
+            "coordinator",
+            "--kind",
+            "brief",
+            &format!("@worker-1 Keep AuthError stable (token={canary_secret})"),
+        ])
+        .output()
+        .expect("afc board post");
+    assert!(
+        post_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&post_out.stderr)
+    );
+    let raw_disk = std::fs::read_to_string(&board_file).unwrap();
+    assert!(
+        !raw_disk.contains(canary_secret),
+        "active env secret leaked to board.jsonl: {raw_disk}"
+    );
+    assert!(raw_disk.contains("[REDACTED]"));
+
+    // 2. Claim crates/auth/** as worker-1; overlapping claim by worker-2 MUST fail closed.
+    let claim_ok = afc_bin()
+        .args([
+            "board",
+            "claim",
+            "--board",
+            board,
+            "--as",
+            "worker-1",
+            "crates/auth/**",
+        ])
+        .output()
+        .unwrap();
+    assert!(claim_ok.status.success());
+
+    let claim_conflict = afc_bin()
+        .args([
+            "board",
+            "claim",
+            "--board",
+            board,
+            "--as",
+            "worker-2",
+            "crates/auth/src/token.rs",
+        ])
+        .output()
+        .unwrap();
+    assert!(!claim_conflict.status.success());
+    assert!(
+        String::from_utf8_lossy(&claim_conflict.stderr).contains("overlapping active peer claims")
+    );
+
+    // 3. Read filtered `--for worker-1 --json` returns the @worker-1 brief, while `--for worker-2` skips it.
+    let read_w1 = afc_bin()
+        .args([
+            "board", "read", "--board", board, "--for", "worker-1", "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(read_w1.status.success());
+    let posts_w1: serde_json::Value = serde_json::from_slice(&read_w1.stdout).unwrap();
+    assert_eq!(posts_w1.as_array().unwrap().len(), 1);
+    assert_eq!(posts_w1[0]["author"], "coordinator");
+
+    let read_w2 = afc_bin()
+        .args([
+            "board", "read", "--board", board, "--for", "worker-2", "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(read_w2.status.success());
+    let posts_w2: serde_json::Value = serde_json::from_slice(&read_w2.stdout).unwrap();
+    // worker-2 sees worker-1's broadcast `claim` post, NOT coordinator's private `@worker-1` brief!
+    let w2_arr = posts_w2.as_array().unwrap();
+    assert_eq!(w2_arr.len(), 1);
+    assert_eq!(w2_arr[0]["kind"], "claim");
+
+    // 4. Release worker-1's claim -> worker-2 can now claim crates/auth/src/token.rs.
+    let rel = afc_bin()
+        .args(["board", "release", "--board", board, "--as", "worker-1"])
+        .output()
+        .unwrap();
+    assert!(rel.status.success());
+
+    let claim_w2_after = afc_bin()
+        .args([
+            "board",
+            "claim",
+            "--board",
+            board,
+            "--as",
+            "worker-2",
+            "crates/auth/src/token.rs",
+        ])
+        .output()
+        .unwrap();
+    assert!(claim_w2_after.status.success());
 }

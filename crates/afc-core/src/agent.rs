@@ -18,6 +18,9 @@ use serde_json::json;
 use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 
+use crate::board::{
+    BoardStore, DEFAULT_BOARD_READ_LIMIT, NewBoardPost, PostKind, validate_agent_name,
+};
 use crate::error::{AfcError, AfcResult};
 use crate::exec::Observation;
 use crate::ir::{
@@ -214,6 +217,29 @@ pub trait CommandExecutor: Send + Sync {
     }
 }
 
+#[async_trait]
+impl<T: CommandExecutor + ?Sized> CommandExecutor for Arc<T> {
+    async fn execute(&self, command: &str) -> AfcResult<Observation> {
+        (**self).execute(command).await
+    }
+
+    async fn execute_with_timeout(
+        &self,
+        command: &str,
+        timeout_secs: Option<u64>,
+    ) -> AfcResult<Observation> {
+        (**self).execute_with_timeout(command, timeout_secs).await
+    }
+
+    async fn keep_alive(&self) -> AfcResult<()> {
+        (**self).keep_alive().await
+    }
+
+    async fn teardown(&self) -> AfcResult<()> {
+        (**self).teardown().await
+    }
+}
+
 /// Invokes [`CommandExecutor::teardown`] under a strict wall-clock ceiling so cleanup
 /// can never hang indefinitely on an unresponsive remote sandbox.
 pub async fn teardown_executor(executor: &dyn CommandExecutor, timeout: Duration) -> AfcResult<()> {
@@ -306,10 +332,45 @@ impl EventSink for CollectingEventSink {
 /// Optional per-turn receipt observer invoked immediately after a [`TurnReceipt`] is
 /// recorded and BEFORE terminal validation (Invariant #6).
 ///
-/// Returning `Err(...)` fails the run cleanly (for example when a swarm-wide token budget
+/// Returning `Err(...)` fails the run cleanly (for example when a shared token budget
 /// is exceeded).
 pub trait TurnReceiptObserver: Send + Sync {
     fn on_receipt(&self, receipt: &TurnReceipt) -> AfcResult<()>;
+}
+
+/// Shared coordination board attachment for mid-flight peer reconciliation in [`run_code_agent`].
+#[derive(Clone)]
+pub struct BoardAttachment {
+    pub store: Arc<dyn BoardStore>,
+    pub agent_name: String,
+    /// When `true` (default), unread relevant board updates are injected into each `exec`
+    /// [`TurnItem::ToolResult`] (`output["board_updates"]`), a [`PostKind::Finish`] summary is
+    /// posted on `finish`, and active path claims for `agent_name` are released on every exit path.
+    pub auto_reconcile: bool,
+}
+
+impl BoardAttachment {
+    pub fn new(store: Arc<dyn BoardStore>, agent_name: impl Into<String>) -> Self {
+        Self {
+            store,
+            agent_name: agent_name.into(),
+            auto_reconcile: true,
+        }
+    }
+
+    pub fn with_auto_reconcile(mut self, auto_reconcile: bool) -> Self {
+        self.auto_reconcile = auto_reconcile;
+        self
+    }
+}
+
+impl std::fmt::Debug for BoardAttachment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BoardAttachment")
+            .field("agent_name", &self.agent_name)
+            .field("auto_reconcile", &self.auto_reconcile)
+            .finish()
+    }
 }
 
 /// Configuration for a single bounded `code` space agent run.
@@ -337,6 +398,8 @@ pub struct AgentOptions {
     pub keep_alive_interval: Option<Duration>,
     /// Optional observer invoked right after each [`TurnReceipt`] is recorded (before validation).
     pub receipt_observer: Option<Arc<dyn TurnReceiptObserver>>,
+    /// Optional shared coordination board attachment for mid-flight updates and claim cleanup.
+    pub board: Option<BoardAttachment>,
 }
 
 impl std::fmt::Debug for AgentOptions {
@@ -351,6 +414,7 @@ impl std::fmt::Debug for AgentOptions {
             .field("run_id", &self.run_id)
             .field("enforce_final_step_finish", &self.enforce_final_step_finish)
             .field("keep_alive_interval", &self.keep_alive_interval)
+            .field("board", &self.board)
             .finish()
     }
 }
@@ -379,7 +443,18 @@ impl AgentOptions {
             enforce_final_step_finish: true,
             keep_alive_interval: None,
             receipt_observer: None,
+            board: None,
         }
+    }
+
+    pub fn with_board(mut self, store: Arc<dyn BoardStore>, agent_name: impl Into<String>) -> Self {
+        self.board = Some(BoardAttachment::new(store, agent_name));
+        self
+    }
+
+    pub fn with_board_attachment(mut self, attachment: BoardAttachment) -> Self {
+        self.board = Some(attachment);
+        self
     }
 
     pub fn with_enforce_final_step_finish(mut self, enforce: bool) -> Self {
@@ -459,7 +534,14 @@ pub struct AgentEffects {
 /// - Invokes [`CommandExecutor::teardown`] under a bounded timeout on every exit path.
 pub async fn run_code_agent(options: AgentOptions, effects: &AgentEffects) -> AfcResult<RunState> {
     let teardown_timeout = options.teardown_timeout;
+    let board_cleanup = options.board.clone();
     let result = run_code_agent_inner(options, effects).await;
+    if let Some(board) = &board_cleanup
+        && board.auto_reconcile
+        && validate_agent_name(&board.agent_name).is_ok()
+    {
+        let _ = board.store.release_claims(&board.agent_name, &[]).await;
+    }
     let teardown_result = teardown_executor(effects.executor.as_ref(), teardown_timeout).await;
     match (result, teardown_result) {
         (Ok(state), Ok(())) => Ok(state),
@@ -490,6 +572,9 @@ async fn run_code_agent_inner(
         return Err(AfcError::InvalidProtocol(
             "options.task must be non-empty".to_string(),
         ));
+    }
+    if let Some(board) = &options.board {
+        validate_agent_name(&board.agent_name)?;
     }
     validate_channels(&options.channels)?;
 
@@ -538,6 +623,7 @@ async fn run_code_agent_inner(
     .await?;
 
     let mut consecutive_no_tool_turns: usize = 0;
+    let mut board_last_seq: u64 = 0;
 
     while state.steps < options.max_steps {
         if let Err(AfcError::Cancelled(msg)) = control.checkpoint().await {
@@ -755,6 +841,25 @@ async fn run_code_agent_inner(
         for call in parsed.calls {
             match call.tool {
                 CodeToolCall::Finish(payload) => {
+                    if let Some(board) = &options.board
+                        && board.auto_reconcile
+                    {
+                        if let Err(err) = board
+                            .store
+                            .post(NewBoardPost {
+                                author: board.agent_name.clone(),
+                                kind: PostKind::Finish,
+                                mentions: Vec::new(),
+                                paths: payload.changed_files.clone(),
+                                body: payload.summary.clone(),
+                            })
+                            .await
+                        {
+                            step_error = Some(err);
+                            break;
+                        }
+                        let _ = board.store.release_claims(&board.agent_name, &[]).await;
+                    }
                     emit_and_log(
                         effects,
                         &state.id,
@@ -932,6 +1037,39 @@ async fn run_code_agent_inner(
                         output_value["step_budget_notice"] = json!(
                             "Final step next: exec will be disabled (ToolChoicePolicy::FinishOnly). Call finish on the next turn."
                         );
+                    }
+                    if let Some(board) = &options.board
+                        && board.auto_reconcile
+                    {
+                        let recent = match board
+                            .store
+                            .read_since(board_last_seq, DEFAULT_BOARD_READ_LIMIT)
+                            .await
+                        {
+                            Ok(posts) => posts,
+                            Err(err) => {
+                                step_error = Some(err);
+                                break;
+                            }
+                        };
+                        if let Some(max_seq) = recent.last().map(|p| p.seq) {
+                            board_last_seq = max_seq;
+                        }
+                        let relevant: Vec<_> = recent
+                            .into_iter()
+                            .filter(|p| p.is_relevant_to(&board.agent_name))
+                            .collect();
+                        if !relevant.is_empty() {
+                            match serde_json::to_value(&relevant) {
+                                Ok(val) => output_value["board_updates"] = val,
+                                Err(err) => {
+                                    step_error = Some(AfcError::InvalidProtocol(format!(
+                                        "failed to serialize board_updates: {err}"
+                                    )));
+                                    break;
+                                }
+                            }
+                        }
                     }
                     state.items.push(TurnItem::ToolResult {
                         call_id: call.call_id.clone(),

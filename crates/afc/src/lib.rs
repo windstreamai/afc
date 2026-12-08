@@ -3,6 +3,7 @@
 //! Re-exports [`afc_core`], [`afc_charter`], and [`afc_adapters`] alongside
 //! [`CodeSpaceRunner`], a high-level builder that wires charter resolution,
 //! ancestor `AGENTS.md` project instructions, 3-channel prompt composition,
+//! composable workspace/scope/worktree guards, shared board coordination,
 //! bounded `code` space execution, and a [`afc_core::ModelClient`].
 
 use std::collections::BTreeMap;
@@ -39,19 +40,19 @@ pub use afc_charter::{
 };
 pub use afc_core::{
     AdvisoryReview, AdvisoryReviewer, AdvisoryVerdict, AfcError, AfcResult, AgentEffects,
-    AgentEvent, AgentOptions, AlwaysApprove, AlwaysDeny, ApprovalGate, CharterReceiptRef,
-    CodeToolCall, CollectingEventSink, CommandExecutor, DEFAULT_MAX_PARALLEL_WORKERS,
-    DEFAULT_TEARDOWN_TIMEOUT, EventSink, FinishPayload, HARD_MAX_PARALLEL_WORKERS, JsonRunStore,
-    MemoryRunStore, ModelClient, NoopEventSink, Observation, PromptApprovalGate, PromptChannels,
-    ReadOnlyGuardExecutor, ReasoningEffort, RunControl, RunState, RunStatus, RunStore,
-    SandboxFactory, ScoutReport, ScoutSandbox, ScoutTarget, SecretRedactor, ShellExecutor,
-    ShellExecutorConfig, SliceDiff, SliceOutcome, SliceSandbox, StopReason, SwarmConfig,
-    SwarmEffects, SwarmPlan, SwarmReceipt, SwarmRunner, SwarmSlice, SwarmTokenBudget, TokenUsage,
-    ToolChoicePolicy, TurnItem, TurnReceipt, TurnReceiptObserver, TurnRequest, TurnResponse,
-    WorkspaceDigestGuard, WorktreeSandboxFactory, WrapperExecutor, WrapperExecutorConfig,
-    async_trait, code_space_protocol_prompt, parse_swarm_plan, path_matches_owned_pattern,
-    run_code_agent, split_shell_words, teardown_executor, validate_disjoint_slices,
-    validate_slice_scope,
+    AgentEvent, AgentOptions, AlwaysApprove, AlwaysDeny, ApprovalGate, BoardAttachment, BoardPost,
+    BoardStore, CharterReceiptRef, CodeToolCall, CollectingEventSink, CommandExecutor,
+    DEFAULT_BOARD_READ_LIMIT, DEFAULT_TEARDOWN_TIMEOUT, DetachedWorktree, EventSink,
+    FileBoardStore, FinishPayload, JsonRunStore, MAX_AGENT_NAME_LEN, MemoryBoardStore,
+    MemoryRunStore, ModelClient, NewBoardPost, NoopEventSink, Observation, PathClaim, PostKind,
+    PromptApprovalGate, PromptChannels, ReadOnlyGuardExecutor, ReasoningEffort, RunControl,
+    RunState, RunStatus, RunStore, ScopeGuard, ScopeGuardExecutor, SecretRedactor, ShellExecutor,
+    ShellExecutorConfig, StopReason, TokenBudget, TokenUsage, ToolChoicePolicy, TurnItem,
+    TurnReceipt, TurnReceiptObserver, TurnRequest, TurnResponse, WorkspaceDigestGuard,
+    WorktreeDiff, WorktreeExecutor, WrapperExecutor, WrapperExecutorConfig, async_trait,
+    code_space_protocol_prompt, derive_active_claims, extract_mentions, path_matches_owned_pattern,
+    patterns_overlap, run_code_agent, split_shell_words, teardown_executor, validate_agent_name,
+    validate_allowed_patterns, validate_slice_scope,
 };
 
 /// Bridges an [`afc_charter::CommandReviewer`] onto [`afc_core::AdvisoryReviewer`].
@@ -109,8 +110,20 @@ impl AdvisoryReviewer for CharterAdvisoryReviewer {
     }
 }
 
+struct ChainedReceiptObserver(Vec<Arc<dyn TurnReceiptObserver>>);
+
+impl TurnReceiptObserver for ChainedReceiptObserver {
+    fn on_receipt(&self, receipt: &TurnReceipt) -> AfcResult<()> {
+        for obs in &self.0 {
+            obs.on_receipt(receipt)?;
+        }
+        Ok(())
+    }
+}
+
 /// High-level runner wiring charter composition, ancestor `AGENTS.md` discovery,
-/// 3-channel prompt construction, model adapter, and bounded `code` space execution.
+/// 3-channel prompt construction, composable workspace/scope/worktree guards,
+/// shared coordination board attachment, model adapter, and bounded `code` space execution.
 pub struct CodeSpaceRunner {
     cwd: PathBuf,
     model: String,
@@ -129,8 +142,15 @@ pub struct CodeSpaceRunner {
     max_steps: u32,
     max_output_tokens: Option<u32>,
     max_total_tokens: Option<u64>,
+    receipt_observer: Option<Arc<dyn TurnReceiptObserver>>,
     reasoning_effort: Option<ReasoningEffort>,
     keep_alive_interval: Option<Duration>,
+    read_only: bool,
+    allowed_paths: Vec<String>,
+    use_worktree: bool,
+    worktree_base: Option<PathBuf>,
+    ignored_guard_paths: Vec<String>,
+    board: Option<BoardAttachment>,
     metadata: BTreeMap<String, String>,
     run_id: Option<String>,
     control: Option<RunControl>,
@@ -165,8 +185,15 @@ impl CodeSpaceRunner {
             max_steps: 20,
             max_output_tokens: None,
             max_total_tokens: None,
+            receipt_observer: None,
             reasoning_effort: None,
             keep_alive_interval: None,
+            read_only: false,
+            allowed_paths: Vec::new(),
+            use_worktree: false,
+            worktree_base: None,
+            ignored_guard_paths: Vec::new(),
+            board: None,
             metadata: BTreeMap::new(),
             run_id: None,
             control: None,
@@ -250,6 +277,13 @@ impl CodeSpaceRunner {
         self
     }
 
+    /// Attaches a shared [`TurnReceiptObserver`] (such as an `Arc<TokenBudget>` shared across
+    /// concurrent workers).
+    pub fn with_receipt_observer(mut self, observer: Arc<dyn TurnReceiptObserver>) -> Self {
+        self.receipt_observer = Some(observer);
+        self
+    }
+
     pub fn with_reasoning_effort(mut self, effort: ReasoningEffort) -> Self {
         self.reasoning_effort = Some(effort);
         self
@@ -257,6 +291,60 @@ impl CodeSpaceRunner {
 
     pub fn with_keep_alive_interval(mut self, interval: Duration) -> Self {
         self.keep_alive_interval = Some(interval);
+        self
+    }
+
+    /// Enforces fail-closed read-only execution via [`WorkspaceDigestGuard`], rolling back any
+    /// workspace file mutation and failing with [`AfcError::ReadOnlyViolation`].
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
+    /// Restricts workspace file modifications to `paths` via [`ScopeGuard`], rolling back any
+    /// out-of-scope file changes and failing closed with [`AfcError::SliceScopeViolation`].
+    pub fn with_allowed_paths<I, S>(mut self, paths: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.allowed_paths = paths.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Runs commands inside an isolated [`DetachedWorktree`] (`git worktree add --detach`) and
+    /// applies verified changes back onto `cwd` when the run finishes cleanly.
+    pub fn with_worktree(mut self, use_worktree: bool) -> Self {
+        self.use_worktree = use_worktree;
+        self
+    }
+
+    pub fn with_worktree_base(mut self, base: impl Into<PathBuf>) -> Self {
+        self.worktree_base = Some(base.into());
+        self
+    }
+
+    /// Excludes specific workspace-relative paths (e.g., an in-workspace `.jsonl` board file)
+    /// from [`WorkspaceDigestGuard`] and [`ScopeGuard`] checks.
+    pub fn with_ignored_guard_paths<I, S>(mut self, paths: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.ignored_guard_paths = paths.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Attaches a [`BoardStore`] under `agent_name` for mid-flight `board_updates` delivery,
+    /// automatic path-claim registration (when `allowed_paths` is set), and automatic claim
+    /// release on completion or failure.
+    pub fn with_board(mut self, store: Arc<dyn BoardStore>, agent_name: impl Into<String>) -> Self {
+        self.board = Some(BoardAttachment::new(store, agent_name));
+        self
+    }
+
+    pub fn with_board_attachment(mut self, attachment: BoardAttachment) -> Self {
+        self.board = Some(attachment);
         self
     }
 
@@ -276,25 +364,126 @@ impl CodeSpaceRunner {
     }
 
     /// Composes the 3-channel prompt (charter, code protocol, and ancestor `AGENTS.md`),
-    /// enforces charter model allowlists when configured, and executes [`run_code_agent`].
+    /// enforces charter model allowlists and workspace/scope/worktree/board guards when
+    /// configured, and executes [`run_code_agent`].
     ///
     /// If a custom executor was supplied and preflight fails before `run_code_agent` starts,
     /// `executor.teardown()` is still invoked under a bounded timeout.
     pub async fn run(&self, task: impl Into<String>) -> AfcResult<RunState> {
-        let prepared = match self.prepare_run(task.into()) {
-            Ok(p) => p,
-            Err(err) => {
-                if let Some(exec) = &self.executor {
-                    let _ = teardown_executor(exec.as_ref(), DEFAULT_TEARDOWN_TIMEOUT).await;
+        let task = task.into();
+        if let Err(err) = self.validate_preflight() {
+            self.teardown_custom_executor_on_preflight_err().await;
+            return Err(err);
+        }
+
+        let scope_id = self
+            .board
+            .as_ref()
+            .map(|b| b.agent_name.clone())
+            .or_else(|| self.run_id.clone())
+            .unwrap_or_else(|| "run".to_string());
+
+        // When both a coordination board and allowed_paths are configured on a writable run,
+        // claim the paths atomically on preflight before issuing any model turn.
+        let claimed_on_board = if let Some(board) = &self.board
+            && !self.allowed_paths.is_empty()
+            && !self.read_only
+        {
+            if let Err(err) = board
+                .store
+                .claim_paths(&board.agent_name, &self.allowed_paths)
+                .await
+            {
+                self.teardown_custom_executor_on_preflight_err().await;
+                return Err(err);
+            }
+            true
+        } else {
+            false
+        };
+
+        let worktree = if self.use_worktree {
+            match DetachedWorktree::create(&self.cwd, &scope_id, self.worktree_base.clone()).await {
+                Ok(wt) => Some(wt),
+                Err(err) => {
+                    if claimed_on_board && let Some(board) = &self.board {
+                        let _ = board.store.release_claims(&board.agent_name, &[]).await;
+                    }
+                    self.teardown_custom_executor_on_preflight_err().await;
+                    return Err(err);
                 }
+            }
+        } else {
+            None
+        };
+
+        let active_dir = worktree
+            .as_ref()
+            .map(|wt| wt.path().to_path_buf())
+            .unwrap_or_else(|| self.cwd.clone());
+
+        let prepared = self.prepare_run(task, &active_dir, &scope_id);
+        let (options, effects) = match prepared {
+            Ok(pair) => pair,
+            Err(err) => {
+                if let Some(wt) = &worktree {
+                    let _ = wt.teardown().await;
+                }
+                if claimed_on_board && let Some(board) = &self.board {
+                    let _ = board.store.release_claims(&board.agent_name, &[]).await;
+                }
+                self.teardown_custom_executor_on_preflight_err().await;
                 return Err(err);
             }
         };
-        let (options, effects) = prepared;
-        run_code_agent(options, &effects).await
+
+        let run_res = run_code_agent(options, &effects).await;
+
+        if let Some(wt) = worktree {
+            let allowed_opt = if self.allowed_paths.is_empty() {
+                None
+            } else {
+                Some(self.allowed_paths.as_slice())
+            };
+            let apply_res = match &run_res {
+                Ok(state) if state.status == RunStatus::Completed && !self.read_only => {
+                    wt.apply_back(&scope_id, allowed_opt).await.map(|_| ())
+                }
+                _ => Ok(()),
+            };
+            let td_res = wt.teardown().await;
+            let state = run_res?;
+            apply_res?;
+            td_res?;
+            Ok(state)
+        } else {
+            run_res
+        }
     }
 
-    fn prepare_run(&self, task: String) -> AfcResult<(AgentOptions, AgentEffects)> {
+    async fn teardown_custom_executor_on_preflight_err(&self) {
+        if let Some(exec) = &self.executor {
+            let _ = teardown_executor(exec.as_ref(), DEFAULT_TEARDOWN_TIMEOUT).await;
+        }
+    }
+
+    fn validate_preflight(&self) -> AfcResult<()> {
+        if self.read_only && !self.allowed_paths.is_empty() {
+            return Err(AfcError::InvalidProtocol(
+                "read_only cannot be combined with allowed_paths".to_string(),
+            ));
+        }
+        if self.use_worktree && self.executor.is_some() {
+            return Err(AfcError::InvalidProtocol(
+                "with_worktree cannot be combined with a custom executor".to_string(),
+            ));
+        }
+        if !self.allowed_paths.is_empty() {
+            validate_allowed_patterns(&self.allowed_paths)?;
+        }
+        if let Some(board) = &self.board {
+            validate_agent_name(&board.agent_name)?;
+        }
         if let Some(charter) = &self.charter {
             charter
                 .validate()
@@ -306,9 +495,49 @@ impl CodeSpaceRunner {
                 )));
             }
         }
+        Ok(())
+    }
 
-        let cwd_str = self.cwd.to_string_lossy().into_owned();
-        let protocol = code_space_protocol_prompt(&cwd_str, self.extra_protocol_note.as_deref());
+    fn compose_protocol_note(&self) -> Option<String> {
+        let mut notes = Vec::new();
+        if let Some(existing) = &self.extra_protocol_note
+            && !existing.trim().is_empty()
+        {
+            notes.push(existing.trim().to_string());
+        }
+        if self.read_only {
+            notes.push(
+                "Workspace guard: READ-ONLY mode is active. Do not create, modify, or delete workspace files; any mutation is rolled back and fails the run."
+                    .to_string(),
+            );
+        } else if !self.allowed_paths.is_empty() {
+            notes.push(format!(
+                "Workspace guard: modifications are restricted to allowed paths [{}]. Touching files outside these paths rolls back out-of-scope edits and fails the run.",
+                self.allowed_paths.join(", ")
+            ));
+        }
+        if let Some(board) = &self.board {
+            notes.push(format!(
+                "Shared coordination board attached as agent '{}'. Unread peer @mentions and broadcasts arrive in `exec` tool results under `board_updates`, and your `finish` summary is posted automatically.",
+                board.agent_name
+            ));
+        }
+        if notes.is_empty() {
+            None
+        } else {
+            Some(notes.join("\n"))
+        }
+    }
+
+    fn prepare_run(
+        &self,
+        task: String,
+        active_dir: &std::path::Path,
+        scope_id: &str,
+    ) -> AfcResult<(AgentOptions, AgentEffects)> {
+        let cwd_str = active_dir.to_string_lossy().into_owned();
+        let protocol_note = self.compose_protocol_note();
+        let protocol = code_space_protocol_prompt(&cwd_str, protocol_note.as_deref());
         let rendered_instructions =
             load_project_instructions_rendered(&self.cwd, self.extra_instructions_path.as_deref())
                 .map_err(|err| {
@@ -364,13 +593,31 @@ impl CodeSpaceRunner {
             ),
         };
 
-        let executor: Arc<dyn CommandExecutor> = match &self.executor {
+        let base_executor: Arc<dyn CommandExecutor> = match &self.executor {
             Some(exec) => Arc::clone(exec),
             None => Arc::new(ShellExecutor::new(
-                ShellExecutorConfig::new(&self.cwd)
+                ShellExecutorConfig::new(active_dir)
                     .with_max_timeout(self.max_exec_timeout)
                     .with_redactor(self.redactor.clone()),
             )),
+        };
+
+        let executor: Arc<dyn CommandExecutor> = if self.read_only {
+            Arc::new(ReadOnlyGuardExecutor::with_ignored_paths(
+                base_executor,
+                active_dir,
+                self.ignored_guard_paths.iter().cloned(),
+            )?)
+        } else if !self.allowed_paths.is_empty() {
+            Arc::new(ScopeGuardExecutor::with_ignored_paths(
+                base_executor,
+                active_dir,
+                scope_id,
+                self.allowed_paths.clone(),
+                self.ignored_guard_paths.iter().cloned(),
+            )?)
+        } else {
+            base_executor
         };
 
         let store: Arc<dyn RunStore> = match &self.store {
@@ -386,12 +633,23 @@ impl CodeSpaceRunner {
         options.charter_receipt = client_charter_receipt;
         options.metadata = self.metadata.clone();
         options.run_id = self.run_id.clone();
+        options.board = self.board.clone();
+
         let control = self.control.clone().unwrap_or_default();
         options.control = Some(control.clone());
-        if let Some(max_total) = self.max_total_tokens {
-            options.receipt_observer =
-                Some(Arc::new(SwarmTokenBudget::new(Some(max_total), control)));
+
+        let mut observers: Vec<Arc<dyn TurnReceiptObserver>> = Vec::new();
+        if let Some(obs) = &self.receipt_observer {
+            observers.push(Arc::clone(obs));
         }
+        if let Some(max_total) = self.max_total_tokens {
+            observers.push(Arc::new(TokenBudget::new(Some(max_total), control)));
+        }
+        options.receipt_observer = match observers.len() {
+            0 => None,
+            1 => observers.into_iter().next(),
+            _ => Some(Arc::new(ChainedReceiptObserver(observers))),
+        };
 
         let effects = AgentEffects {
             model: Arc::clone(&self.model_client),
@@ -403,309 +661,6 @@ impl CodeSpaceRunner {
         };
 
         Ok((options, effects))
-    }
-}
-
-/// High-level facade for the 4-phase bounded Swarm execution layer (`RFC 0003`).
-///
-/// Wires [`CharterSpec`] fail-closed model verification (for lead, worker, and optional
-/// reviewer models), 3-channel prompt composition (`PromptComposer`), ancestor `AGENTS.md`
-/// loading, [`WorktreeSandboxFactory`], and [`SwarmRunner`].
-pub struct SwarmSpaceRunner {
-    cwd: PathBuf,
-    lead_model: String,
-    worker_model: String,
-    reviewer_model: Option<String>,
-    lead_client: Arc<dyn ModelClient>,
-    worker_client: Arc<dyn ModelClient>,
-    reviewer_client: Option<Arc<dyn ModelClient>>,
-    approval: Arc<dyn ApprovalGate>,
-    sandbox_factory: Option<Arc<dyn SandboxFactory>>,
-    store: Option<Arc<dyn RunStore>>,
-    events: Option<Arc<dyn EventSink>>,
-    charter: Option<CharterSpec>,
-    authority_mode: CharterAuthorityMode,
-    extra_instructions_path: Option<PathBuf>,
-    redactor: SecretRedactor,
-    max_exec_timeout: Duration,
-    scout_targets: Vec<ScoutTarget>,
-    max_parallel_workers: usize,
-    scout_max_steps: u32,
-    slice_max_steps: u32,
-    integration_max_steps: u32,
-    max_output_tokens: Option<u32>,
-    max_total_tokens: Option<u64>,
-    reasoning_effort: Option<ReasoningEffort>,
-    keep_alive_interval: Option<Duration>,
-    control: Option<RunControl>,
-}
-
-impl SwarmSpaceRunner {
-    pub fn new(
-        cwd: impl Into<PathBuf>,
-        lead_model: impl Into<String>,
-        worker_model: impl Into<String>,
-        lead_client: Arc<dyn ModelClient>,
-        worker_client: Arc<dyn ModelClient>,
-        approval: Arc<dyn ApprovalGate>,
-    ) -> Self {
-        Self {
-            cwd: cwd.into(),
-            lead_model: lead_model.into(),
-            worker_model: worker_model.into(),
-            reviewer_model: None,
-            lead_client,
-            worker_client,
-            reviewer_client: None,
-            approval,
-            sandbox_factory: None,
-            store: None,
-            events: None,
-            charter: None,
-            authority_mode: CharterAuthorityMode::ClientBundled,
-            extra_instructions_path: None,
-            redactor: SecretRedactor::new(),
-            max_exec_timeout: afc_core::DEFAULT_MAX_EXEC_TIMEOUT,
-            scout_targets: Vec::new(),
-            max_parallel_workers: DEFAULT_MAX_PARALLEL_WORKERS,
-            scout_max_steps: 5,
-            slice_max_steps: 12,
-            integration_max_steps: 4,
-            max_output_tokens: None,
-            max_total_tokens: None,
-            reasoning_effort: Some(ReasoningEffort::Medium),
-            keep_alive_interval: None,
-            control: None,
-        }
-    }
-
-    pub fn with_reviewer(mut self, model: impl Into<String>, client: Arc<dyn ModelClient>) -> Self {
-        self.reviewer_model = Some(model.into());
-        self.reviewer_client = Some(client);
-        self
-    }
-
-    pub fn with_charter(
-        mut self,
-        charter: CharterSpec,
-        authority_mode: CharterAuthorityMode,
-    ) -> Self {
-        self.charter = Some(charter);
-        self.authority_mode = authority_mode;
-        self
-    }
-
-    pub fn with_sandbox_factory(mut self, factory: Arc<dyn SandboxFactory>) -> Self {
-        self.sandbox_factory = Some(factory);
-        self
-    }
-
-    pub fn with_store(mut self, store: Arc<dyn RunStore>) -> Self {
-        self.store = Some(store);
-        self
-    }
-
-    pub fn with_events(mut self, events: Arc<dyn EventSink>) -> Self {
-        self.events = Some(events);
-        self
-    }
-
-    pub fn with_redactor(mut self, redactor: SecretRedactor) -> Self {
-        self.redactor = redactor;
-        self
-    }
-
-    pub fn with_max_exec_timeout(mut self, timeout: Duration) -> Self {
-        self.max_exec_timeout = timeout;
-        self
-    }
-
-    pub fn with_scout_targets(mut self, targets: Vec<ScoutTarget>) -> Self {
-        self.scout_targets = targets;
-        self
-    }
-
-    pub fn with_max_parallel_workers(mut self, max: usize) -> Self {
-        self.max_parallel_workers = max.clamp(1, HARD_MAX_PARALLEL_WORKERS);
-        self
-    }
-
-    pub fn with_scout_max_steps(mut self, steps: u32) -> Self {
-        self.scout_max_steps = steps.max(1);
-        self
-    }
-
-    pub fn with_slice_max_steps(mut self, steps: u32) -> Self {
-        self.slice_max_steps = steps.max(1);
-        self
-    }
-
-    pub fn with_integration_max_steps(mut self, steps: u32) -> Self {
-        self.integration_max_steps = steps.max(1);
-        self
-    }
-
-    pub fn with_max_output_tokens(mut self, tokens: u32) -> Self {
-        self.max_output_tokens = Some(tokens);
-        self
-    }
-
-    pub fn with_max_total_tokens(mut self, tokens: u64) -> Self {
-        self.max_total_tokens = Some(tokens);
-        self
-    }
-
-    pub fn with_reasoning_effort(mut self, effort: Option<ReasoningEffort>) -> Self {
-        self.reasoning_effort = effort;
-        self
-    }
-
-    pub fn with_keep_alive_interval(mut self, interval: Duration) -> Self {
-        self.keep_alive_interval = Some(interval);
-        self
-    }
-
-    pub fn with_control(mut self, control: RunControl) -> Self {
-        self.control = Some(control);
-        self
-    }
-
-    pub async fn run(&self, task: impl Into<String>) -> AfcResult<SwarmReceipt> {
-        let model_validator: Option<afc_core::ModelValidator> = if let Some(charter) = &self.charter
-        {
-            charter
-                .validate()
-                .map_err(|err| AfcError::InvalidProtocol(format!("invalid charter spec: {err}")))?;
-            let charter_clone = charter.clone();
-            Some(Arc::new(move |model: &str| {
-                if charter_clone.permits_model(model) {
-                    Ok(())
-                } else {
-                    Err(AfcError::CharterDenied(format!(
-                        "model '{model}' is not permitted by charter '{}' revision '{}'",
-                        charter_clone.id, charter_clone.revision
-                    )))
-                }
-            }))
-        } else {
-            None
-        };
-
-        let cwd_str = self.cwd.to_string_lossy().into_owned();
-        let protocol = code_space_protocol_prompt(&cwd_str, None);
-        let rendered_instructions =
-            load_project_instructions_rendered(&self.cwd, self.extra_instructions_path.as_deref())
-                .map_err(|err| {
-                    AfcError::InvalidProtocol(format!("failed loading project instructions: {err}"))
-                })?;
-        let project_context = if rendered_instructions.trim().is_empty() {
-            None
-        } else {
-            Some(rendered_instructions)
-        };
-
-        let (channels, charter_receipt) = match (self.authority_mode, &self.charter) {
-            (CharterAuthorityMode::ClientBundled, Some(charter)) => {
-                let composed = PromptComposer::compose_local(charter, protocol, project_context)
-                    .map_err(|err| {
-                        AfcError::InvalidProtocol(format!("failed composing 3 channels: {err}"))
-                    })?;
-                let receipt_ref = composed.charter_receipt.map(|r| CharterReceiptRef {
-                    id: r.id,
-                    revision: r.revision,
-                    sha256: Some(r.sha256),
-                });
-                (
-                    PromptChannels::new(
-                        composed.charter,
-                        composed.protocol,
-                        composed.project_context,
-                    ),
-                    receipt_ref,
-                )
-            }
-            (CharterAuthorityMode::ServerResolved, maybe_charter) => {
-                let composed = PromptComposer::compose_for_server_resolved(
-                    protocol,
-                    project_context,
-                    maybe_charter.as_ref(),
-                )
-                .map_err(|err| {
-                    AfcError::InvalidProtocol(format!("failed composing 3 channels: {err}"))
-                })?;
-                (
-                    PromptChannels::new(
-                        composed.charter,
-                        composed.protocol,
-                        composed.project_context,
-                    ),
-                    None,
-                )
-            }
-            (CharterAuthorityMode::ClientBundled, None) => (
-                PromptChannels::without_charter(protocol, project_context),
-                None,
-            ),
-        };
-
-        let mut config = SwarmConfig::new(
-            task,
-            cwd_str,
-            &self.lead_model,
-            &self.worker_model,
-            channels,
-        )
-        .with_scout_targets(self.scout_targets.clone())
-        .with_max_parallel_workers(self.max_parallel_workers)
-        .with_scout_max_steps(self.scout_max_steps)
-        .with_slice_max_steps(self.slice_max_steps)
-        .with_integration_max_steps(self.integration_max_steps)
-        .with_reasoning_effort(self.reasoning_effort);
-
-        if let Some(rm) = &self.reviewer_model {
-            config = config.with_reviewer_model(rm.clone());
-        }
-        if let Some(cr) = charter_receipt {
-            config = config.with_charter_receipt(cr);
-        }
-        if let Some(tokens) = self.max_output_tokens {
-            config.max_output_tokens = Some(tokens);
-        }
-        if let Some(max_total) = self.max_total_tokens {
-            config = config.with_max_total_tokens(max_total);
-        }
-        if let Some(interval) = self.keep_alive_interval {
-            config = config.with_keep_alive_interval(interval);
-        }
-        if let Some(control) = self.control.clone() {
-            config = config.with_control(control);
-        }
-
-        let sandbox_factory: Arc<dyn SandboxFactory> = match &self.sandbox_factory {
-            Some(f) => Arc::clone(f),
-            None => Arc::new(
-                WorktreeSandboxFactory::new(&self.cwd)
-                    .with_redactor(self.redactor.clone())
-                    .with_max_exec_timeout(self.max_exec_timeout),
-            ),
-        };
-        let store: Arc<dyn RunStore> = match &self.store {
-            Some(s) => Arc::clone(s),
-            None => Arc::new(MemoryRunStore::new()),
-        };
-
-        let effects = SwarmEffects {
-            lead_model: Arc::clone(&self.lead_client),
-            worker_model: Arc::clone(&self.worker_client),
-            reviewer_model: self.reviewer_client.clone(),
-            sandbox_factory,
-            approval: Arc::clone(&self.approval),
-            store,
-            events: self.events.clone(),
-            model_validator,
-        };
-
-        SwarmRunner::new(config, effects).run().await
     }
 }
 
@@ -763,8 +718,6 @@ mod tests {
 
         assert_eq!(state.status, RunStatus::Completed);
         assert_eq!(state.steps, 2);
-        // Client-bundled charter provenance is recorded on RunState without falsifying
-        // server-confirmed per-turn receipts.
         assert_eq!(
             state.charter_receipt,
             Some(CharterReceiptRef {
@@ -799,8 +752,12 @@ mod tests {
         struct CountingExec(Arc<AtomicUsize>);
         #[async_trait]
         impl CommandExecutor for CountingExec {
-            async fn execute(&self, _command: &str) -> AfcResult<Observation> {
-                unreachable!("should not execute when charter denies model")
+            async fn execute(&self, _cmd: &str) -> AfcResult<Observation> {
+                Ok(Observation {
+                    output: "ok".to_string(),
+                    exit_code: 0,
+                    timed_out: false,
+                })
             }
             async fn teardown(&self) -> AfcResult<()> {
                 self.0.fetch_add(1, Ordering::SeqCst);
@@ -808,19 +765,22 @@ mod tests {
             }
         }
 
-        let dir = tempfile::tempdir().unwrap();
-        let teardowns = Arc::new(AtomicUsize::new(0));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let td_calls = Arc::new(AtomicUsize::new(0));
+        let charter = test_charter(); // permits only "fixture-model"
+        let adapter = Arc::new(FixtureAdapter::new([]));
+
         let runner = CodeSpaceRunner::new(
-            dir.path(),
+            tmp.path(),
             "disallowed-model",
-            Arc::new(FixtureAdapter::new(vec![])),
+            adapter,
             Arc::new(AlwaysApprove),
         )
-        .with_charter(test_charter(), CharterAuthorityMode::ClientBundled)
-        .with_executor(Arc::new(CountingExec(teardowns.clone())));
+        .with_charter(charter, CharterAuthorityMode::ClientBundled)
+        .with_executor(Arc::new(CountingExec(td_calls.clone())));
 
-        let err = runner.run("should fail preflight").await.unwrap_err();
+        let err = runner.run("task").await.unwrap_err();
         assert!(matches!(err, AfcError::CharterDenied(_)));
-        assert_eq!(teardowns.load(Ordering::SeqCst), 1);
+        assert_eq!(td_calls.load(Ordering::SeqCst), 1);
     }
 }

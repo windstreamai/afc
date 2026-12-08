@@ -1,4 +1,4 @@
-//! Offline integration and contract tests for RFC 0003: Bounded Swarm Execution Layer.
+//! Offline integration and contract tests for RFC 0003: Composable Swarm Primitives & Shared Board.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -14,13 +14,14 @@ use afc::adapters::{
     encode_responses_request,
 };
 use afc::{
-    AfcError, AfcResult, AgentEffects, AgentOptions, AlwaysApprove, CharterAuthorityMode,
-    CharterSpec, CodeToolCall, CommandExecutor, EndpointPolicy, FinishPayload, FixtureAdapter,
-    FixtureTurn, MemoryRunStore, ModelClient, Observation, PromptChannels, ReadOnlyGuardExecutor,
-    ReasoningEffort, RunControl, RunStatus, ScoutTarget, ShellExecutor, ShellExecutorConfig,
-    StopReason, SwarmPlan, SwarmSlice, SwarmSpaceRunner, TokenUsage, ToolChoicePolicy, TurnItem,
-    TurnRequest, TurnResponse, WorktreeSandboxFactory, async_trait, code_space_protocol_prompt,
-    parse_swarm_plan, run_code_agent, validate_disjoint_slices, validate_slice_scope,
+    AfcError, AfcResult, AgentEffects, AgentOptions, AlwaysApprove, BoardStore,
+    CharterAuthorityMode, CharterSpec, CodeSpaceRunner, CodeToolCall, CommandExecutor,
+    EndpointPolicy, FileBoardStore, FinishPayload, FixtureAdapter, FixtureTurn, MemoryBoardStore,
+    MemoryRunStore, ModelClient, NewBoardPost, Observation, PostKind, PromptChannels,
+    ReadOnlyGuardExecutor, ReasoningEffort, RunControl, RunStatus, ScopeGuardExecutor,
+    SecretRedactor, ShellExecutor, ShellExecutorConfig, StopReason, TokenBudget, TokenUsage,
+    ToolChoicePolicy, TurnItem, TurnRequest, TurnResponse, async_trait, code_space_protocol_prompt,
+    path_matches_owned_pattern, patterns_overlap, run_code_agent, validate_slice_scope,
 };
 use serde_json::json;
 
@@ -47,7 +48,7 @@ fn init_temp_git_repo() -> tempfile::TempDir {
     };
     run(&["init", "-b", "main"]);
     run(&["config", "user.email", "test@example.com"]);
-    run(&["config", "user.name", "AFC Swarm Test"]);
+    run(&["config", "user.name", "AFC Primitives Test"]);
     run(&["add", "."]);
     run(&["commit", "-m", "Initial commit"]);
     tmp
@@ -66,14 +67,13 @@ fn swarm_charter(allowed_models: Vec<&str>) -> CharterSpec {
     }
 }
 
-/// Model client routing requests by task prompt substrings (deterministic for concurrent workers).
-struct RoutingSwarmModel {
+struct ScriptedModel {
     handlers: Mutex<Vec<(String, Vec<TurnResponse>)>>,
     recorded: Mutex<Vec<TurnRequest>>,
     delay: Option<Duration>,
 }
 
-impl RoutingSwarmModel {
+impl ScriptedModel {
     fn new(routes: Vec<(&str, Vec<TurnResponse>)>) -> Self {
         Self {
             handlers: Mutex::new(
@@ -98,7 +98,7 @@ impl RoutingSwarmModel {
 }
 
 #[async_trait]
-impl ModelClient for RoutingSwarmModel {
+impl ModelClient for ScriptedModel {
     async fn query(&self, request: &TurnRequest) -> AfcResult<TurnResponse> {
         self.recorded.lock().unwrap().push(request.clone());
         if let Some(d) = self.delay {
@@ -154,6 +154,7 @@ fn turn_finish(
     call_id: &str,
     summary: &str,
     verification: &str,
+    changed_files: Vec<&str>,
     in_tok: u64,
     out_tok: u64,
 ) -> TurnResponse {
@@ -164,7 +165,7 @@ fn turn_finish(
             tool: CodeToolCall::Finish(FinishPayload {
                 summary: summary.to_string(),
                 verification: verification.to_string(),
-                changed_files: vec![],
+                changed_files: changed_files.into_iter().map(String::from).collect(),
             }),
         }],
         stop_reason: StopReason::Completed,
@@ -186,218 +187,388 @@ fn count_dir_entries(path: &Path) -> usize {
 }
 
 #[test]
-fn validate_disjoint_slices_rejects_overlaps_traversals_and_worker_overflow() {
-    let slice = |id: &str, paths: Vec<&str>| SwarmSlice {
-        slice_id: id.to_string(),
-        brief: "Work".to_string(),
-        owned_paths: paths.into_iter().map(String::from).collect(),
-        verification_command: "true".to_string(),
-    };
-
-    // Valid disjoint slices pass.
-    assert!(
-        validate_disjoint_slices(
-            &[
-                slice("alpha", vec!["src/alpha/**"]),
-                slice("beta", vec!["src/beta/mod.txt"]),
-            ],
-            4
-        )
-        .is_ok()
-    );
-
-    // Overlapping prefix fails closed.
-    assert!(matches!(
-        validate_disjoint_slices(
-            &[
-                slice("a", vec!["src/alpha"]),
-                slice("b", vec!["src/alpha/sub.rs"]),
-            ],
-            4
-        ),
-        Err(AfcError::InvalidProtocol(msg)) if msg.contains("overlapping")
+fn path_glob_matching_and_overlap_validation_are_strict_and_fail_closed() {
+    // Exact, subtree, single-level wildcard, and recursive extension glob matching.
+    assert!(path_matches_owned_pattern(
+        "src/alpha/mod.rs",
+        "src/alpha/**"
+    ));
+    assert!(path_matches_owned_pattern(
+        "src/alpha/sub/mod.rs",
+        "src/alpha"
+    ));
+    assert!(path_matches_owned_pattern(
+        "src/alpha/mod.rs",
+        "src/alpha/*.rs"
+    ));
+    assert!(!path_matches_owned_pattern(
+        "src/alpha/mod.txt",
+        "src/alpha/*.rs"
+    ));
+    assert!(!path_matches_owned_pattern(
+        "src/alpha/sub/mod.rs",
+        "src/alpha/*.rs"
+    ));
+    assert!(path_matches_owned_pattern(
+        "crates/afc-core/src/board.rs",
+        "crates/afc-core/**/*.rs"
+    ));
+    assert!(!path_matches_owned_pattern(
+        "crates/afc-core/Cargo.toml",
+        "crates/afc-core/**/*.rs"
     ));
 
-    // Parent traversal fails closed.
-    assert!(matches!(
-        validate_disjoint_slices(&[slice("a", vec!["../secret.txt"])], 4),
-        Err(AfcError::InvalidProtocol(msg)) if msg.contains("..")
-    ));
+    // Overlap check catches prefix/glob overlaps and rejects traversals / absolute paths.
+    assert!(patterns_overlap("src/alpha/**", "src/alpha/sub.rs").unwrap());
+    assert!(!patterns_overlap("src/alpha/**", "src/beta/**").unwrap());
+    assert!(patterns_overlap("../secret.txt", "src/alpha").is_err());
+    assert!(patterns_overlap("/etc/passwd", "src/alpha").is_err());
+    assert!(patterns_overlap("*", "src/alpha").is_err());
 
-    // Absolute path fails closed.
-    assert!(matches!(
-        validate_disjoint_slices(&[slice("a", vec!["/etc/passwd"])], 4),
-        Err(AfcError::InvalidProtocol(msg)) if msg.contains("relative")
-    ));
-
-    // K > max_parallel_workers fails closed.
-    assert!(matches!(
-        validate_disjoint_slices(
-            &[slice("a", vec!["src/a"]), slice("b", vec!["src/b"])],
-            1
-        ),
-        Err(AfcError::InvalidProtocol(msg)) if msg.contains("exceeding max_parallel_workers")
-    ));
-
-    // Scope validator rejects out-of-scope edits.
     assert!(matches!(
         validate_slice_scope(
             "alpha",
             &["src/alpha/**".to_string()],
-            &["src/alpha/mod.txt".to_string(), "src/beta/mod.txt".to_string()]
+            &[
+                "src/alpha/mod.txt".to_string(),
+                "src/beta/mod.txt".to_string()
+            ]
         ),
         Err(AfcError::SliceScopeViolation { slice_id, out_of_scope_paths, .. })
             if slice_id == "alpha" && out_of_scope_paths == vec!["src/beta/mod.txt".to_string()]
     ));
-
-    // Plan JSON parser handles fenced JSON cleanly.
-    let parsed = parse_swarm_plan(
-        "Here is the plan:\n```json\n{\"mode\":\"single_slice\",\"brief\":\"do it\",\"verification_command\":\"cargo test\"}\n```",
-    )
-    .unwrap();
-    assert!(matches!(parsed, SwarmPlan::SingleSlice { .. }));
 }
 
 #[tokio::test]
-async fn swarm_four_phase_neon_hydrogen_parallel_scouts_and_disjoint_merge() {
-    let repo = init_temp_git_repo();
-    let wt_base = tempfile::tempdir().unwrap();
-
-    let plan_json = serde_json::to_string(&SwarmPlan::ParallelSlices {
-        slices: vec![
-            SwarmSlice {
-                slice_id: "slice-alpha".to_string(),
-                brief: "Update alpha".to_string(),
-                owned_paths: vec!["src/alpha/**".to_string()],
-                verification_command: "cat src/alpha/mod.txt".to_string(),
-            },
-            SwarmSlice {
-                slice_id: "slice-beta".to_string(),
-                brief: "Update beta".to_string(),
-                owned_paths: vec!["src/beta/**".to_string()],
-                verification_command: "cat src/beta/mod.txt".to_string(),
-            },
-        ],
-    })
-    .unwrap();
-
-    let lead_model = Arc::new(RoutingSwarmModel::new(vec![
-        (
-            "Lead Planner",
-            vec![turn_finish(
-                "plan_1",
-                &plan_json,
-                "Reviewed scout memos",
-                100,
-                50,
-            )],
-        ),
-        (
-            "Lead Integration",
-            vec![
-                turn_exec(
-                    "int_1",
-                    "cat src/alpha/mod.txt && cat src/beta/mod.txt",
-                    120,
-                    30,
-                ),
-                turn_finish(
-                    "int_2",
-                    "Integrated alpha and beta cleanly.",
-                    "Verified both updated modules on integration tree.",
-                    140,
-                    40,
-                ),
-            ],
-        ),
-    ]));
-
-    let worker_model = Arc::new(RoutingSwarmModel::new(vec![
-        (
-            "scout 'scout-alpha'",
-            vec![
-                turn_exec("sa_1", "cat src/alpha/mod.txt", 50, 15),
-                turn_finish(
-                    "sa_2",
-                    "Alpha has mod.txt",
-                    "Read src/alpha/mod.txt",
-                    60,
-                    20,
-                ),
-            ],
-        ),
-        (
-            "scout 'scout-beta'",
-            vec![
-                turn_exec("sb_1", "cat src/beta/mod.txt", 50, 15),
-                turn_finish("sb_2", "Beta has mod.txt", "Read src/beta/mod.txt", 60, 20),
-            ],
-        ),
-        (
-            "Slice worker 'slice-alpha'",
-            vec![
-                turn_exec("wa_1", "printf 'alpha-v2\\n' > src/alpha/mod.txt", 80, 25),
-                turn_finish("wa_2", "Updated alpha to v2", "Wrote alpha-v2", 90, 25),
-            ],
-        ),
-        (
-            "Slice worker 'slice-beta'",
-            vec![
-                turn_exec("wb_1", "printf 'beta-v2\\n' > src/beta/mod.txt", 80, 25),
-                turn_finish("wb_2", "Updated beta to v2", "Wrote beta-v2", 90, 25),
-            ],
-        ),
-    ]));
-
-    let reviewer_model = Arc::new(RoutingSwarmModel::new(vec![(
-        "Read-only cross-provider",
-        vec![turn_finish(
-            "rev_1",
-            "VERDICT: APPROVE",
-            "Verified disjoint changes cleanly.",
-            70,
-            20,
-        )],
-    )]));
-
-    let factory =
-        Arc::new(WorktreeSandboxFactory::new(repo.path()).with_worktree_base(wt_base.path()));
-    let charter = swarm_charter(vec![
-        "gemini-4-neon",
-        "gemini-4-hydrogen",
-        "claude-sonnet-5-5",
-    ]);
-
-    let runner = SwarmSpaceRunner::new(
-        repo.path(),
-        "gemini-4-neon",
-        "gemini-4-hydrogen",
-        lead_model,
-        worker_model,
-        Arc::new(AlwaysApprove),
+async fn read_only_and_scope_guards_work_in_non_git_workspace_and_ignore_cachedir_tag() {
+    // Plain non-Git temp directory (zero git init required!).
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(ws.path().join("src/allowed")).unwrap();
+    std::fs::create_dir_all(ws.path().join("src/forbidden")).unwrap();
+    std::fs::create_dir_all(ws.path().join("target/debug")).unwrap();
+    std::fs::write(
+        ws.path().join("target/CACHEDIR.TAG"),
+        "Signature: 8a477f597d28d172789f06886806bc55\n",
     )
-    .with_reviewer("claude-sonnet-5-5", reviewer_model)
-    .with_charter(charter, CharterAuthorityMode::ClientBundled)
-    .with_sandbox_factory(factory)
-    .with_scout_targets(vec![
-        ScoutTarget::new("scout-alpha", "src/alpha", "Inspect alpha"),
-        ScoutTarget::new("scout-beta", "src/beta", "Inspect beta"),
-    ])
-    .with_max_parallel_workers(2);
+    .unwrap();
+    std::fs::write(ws.path().join("src/allowed/a.txt"), "a-v1\n").unwrap();
+    std::fs::write(ws.path().join("src/forbidden/f.txt"), "f-v1\n").unwrap();
 
-    let receipt = runner
-        .run("Upgrade alpha and beta modules to v2")
+    // 1. ReadOnlyGuardExecutor permits build cache writes under CACHEDIR.TAG (`target/`),
+    //    but rolls back any workspace mutation and fails closed with ReadOnlyViolation!
+    let ro_exec = ReadOnlyGuardExecutor::new(
+        ShellExecutor::new(ShellExecutorConfig::new(ws.path())),
+        ws.path(),
+    )
+    .unwrap();
+    ro_exec
+        .execute("printf 'cache-artifact' > target/debug/build.out")
+        .await
+        .expect("CACHEDIR.TAG cache writes must not trip ReadOnlyViolation");
+
+    let err = ro_exec
+        .execute("printf 'hacked' > src/forbidden/f.txt && touch stray.txt")
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        AfcError::ReadOnlyViolation { ref modified_paths, .. }
+            if modified_paths.contains(&"src/forbidden/f.txt".to_string())
+            && modified_paths.contains(&"stray.txt".to_string())
+    ));
+    assert_eq!(
+        std::fs::read_to_string(ws.path().join("src/forbidden/f.txt")).unwrap(),
+        "f-v1\n"
+    );
+    assert!(!ws.path().join("stray.txt").exists());
+
+    // 2. ScopeGuardExecutor in warm shared non-Git workspace allows edits inside `src/allowed/**`
+    //    and rolls back ONLY out-of-scope edits while preserving valid in-scope edits!
+    let scope_exec = ScopeGuardExecutor::new(
+        ShellExecutor::new(ShellExecutorConfig::new(ws.path())),
+        ws.path(),
+        "worker-allowed",
+        vec!["src/allowed/**".to_string()],
+    )
+    .unwrap();
+    scope_exec
+        .execute("printf 'a-v2\n' > src/allowed/a.txt")
+        .await
+        .expect("in-scope edit succeeds");
+
+    let scope_err = scope_exec
+        .execute("printf 'trespass\n' > src/forbidden/f.txt && touch outside.txt")
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        scope_err,
+        AfcError::SliceScopeViolation { ref slice_id, ref out_of_scope_paths, .. }
+            if slice_id == "worker-allowed"
+            && out_of_scope_paths.contains(&"src/forbidden/f.txt".to_string())
+            && out_of_scope_paths.contains(&"outside.txt".to_string())
+    ));
+    // Valid in-scope edit preserved; out-of-scope mutations rolled back cleanly!
+    assert_eq!(
+        std::fs::read_to_string(ws.path().join("src/allowed/a.txt")).unwrap(),
+        "a-v2\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.path().join("src/forbidden/f.txt")).unwrap(),
+        "f-v1\n"
+    );
+    assert!(!ws.path().join("outside.txt").exists());
+}
+
+#[tokio::test]
+async fn shared_board_delivers_mid_flight_course_correction_and_auto_releases_claims() {
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(ws.path().join("src/auth")).unwrap();
+    std::fs::write(ws.path().join("src/auth/token.rs"), "pub struct Token;\n").unwrap();
+
+    let secret_canary = "board-active-secret-9911";
+    let redactor = SecretRedactor::with_secrets([secret_canary]);
+    let board_path = ws.path().join(".afc/board.jsonl");
+    let board: Arc<dyn BoardStore> =
+        Arc::new(FileBoardStore::with_redactor(&board_path, redactor.clone()));
+
+    // Coordinator posts a targeted brief to @worker-other (should NOT clutter worker-auth)
+    // and a targeted note to @worker-auth before worker-auth's first exec finishes.
+    board
+        .post(NewBoardPost::note(
+            "coordinator",
+            "@worker-other Unrelated UI task.",
+        ))
         .await
         .unwrap();
-    assert_eq!(receipt.status, RunStatus::Completed);
-    assert_eq!(receipt.scout_reports.len(), 2);
-    assert_eq!(receipt.slice_outcomes.len(), 2);
-    assert!(receipt.integration_run.is_some());
-    assert!(receipt.review_run.is_some());
-    assert_eq!(receipt.all_turn_receipts.len(), 12);
-    assert!(receipt.total_usage.effective_total() > 0);
 
-    // Verify disjoint diffs were applied cleanly to the integration repository.
+    // Custom executor that simulates a peer posting a mid-flight discovery to the board
+    // WHILE worker-auth is executing Step 1!
+    struct MidFlightPeerPostExecutor {
+        inner: ShellExecutor,
+        board: Arc<dyn BoardStore>,
+        posted: AtomicUsize,
+        secret: String,
+    }
+    #[async_trait]
+    impl CommandExecutor for MidFlightPeerPostExecutor {
+        async fn execute(&self, command: &str) -> AfcResult<Observation> {
+            let obs = self.inner.execute(command).await?;
+            if self.posted.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.board
+                    .post(
+                        NewBoardPost::note(
+                            "scout-api",
+                            format!(
+                                "@worker-auth Breaking discovery: verify_expiry must return AuthError::Expired (secret={})",
+                                self.secret
+                            ),
+                        )
+                        .with_kind(PostKind::Finding),
+                    )
+                    .await?;
+            }
+            Ok(obs)
+        }
+    }
+
+    let model = Arc::new(ScriptedModel::new(vec![(
+        "Implement expiry check",
+        vec![
+            turn_exec("step_1", "cat src/auth/token.rs", 60, 20),
+            turn_exec(
+                "step_2",
+                "printf 'pub enum AuthError { Expired }\n' >> src/auth/token.rs",
+                80,
+                25,
+            ),
+            turn_finish(
+                "step_3",
+                "Implemented AuthError::Expired per scout-api board update.",
+                "Verified src/auth/token.rs",
+                vec!["src/auth/token.rs"],
+                90,
+                25,
+            ),
+        ],
+    )]));
+
+    let file_store = FileBoardStore::with_redactor(&board_path, redactor.clone());
+    let ignored = file_store.workspace_relative_files(ws.path());
+
+    let exec = MidFlightPeerPostExecutor {
+        inner: ShellExecutor::new(
+            ShellExecutorConfig::new(ws.path()).with_redactor(redactor.clone()),
+        ),
+        board: board.clone(),
+        posted: AtomicUsize::new(0),
+        secret: secret_canary.to_string(),
+    };
+
+    let runner = CodeSpaceRunner::new(
+        ws.path(),
+        "gemini-4-hydrogen",
+        model.clone(),
+        Arc::new(AlwaysApprove),
+    )
+    .with_executor(Arc::new(exec))
+    .with_redactor(redactor)
+    .with_allowed_paths(["src/auth/**"])
+    .with_ignored_guard_paths(ignored)
+    .with_board(board.clone(), "worker-auth");
+
+    let state = runner
+        .run("Implement expiry check in src/auth/token.rs")
+        .await
+        .expect("worker-auth completes");
+    assert_eq!(state.status, RunStatus::Completed);
+    assert_eq!(state.steps, 3);
+
+    // Verify Step 2's TurnRequest received scout-api's mid-flight finding inside Step 1's ToolResult["board_updates"],
+    // did NOT receive @worker-other's private note, and redacted the active secret!
+    let recorded = model.recorded();
+    assert_eq!(recorded.len(), 3);
+    let step1_tool_result = recorded[1]
+        .items
+        .iter()
+        .find_map(|item| match item {
+            TurnItem::ToolResult { call_id, output } if call_id == "step_1" => Some(output),
+            _ => None,
+        })
+        .expect("step_1 ToolResult");
+    let updates = step1_tool_result["board_updates"]
+        .as_array()
+        .expect("board_updates array present");
+    assert_eq!(
+        updates.len(),
+        1,
+        "expected only @worker-auth finding, got: {updates:?}"
+    );
+    assert_eq!(updates[0]["author"], "scout-api");
+    assert_eq!(updates[0]["kind"], "finding");
+    let body_str = updates[0]["body"].as_str().unwrap();
+    assert!(body_str.contains("AuthError::Expired"));
+    assert!(!body_str.contains(secret_canary));
+    assert!(body_str.contains("[REDACTED]"));
+
+    // Step 2 had no new peer posts, so `board_updates` is omitted cleanly on Step 3's request.
+    let step2_tool_result = recorded[2]
+        .items
+        .iter()
+        .find_map(|item| match item {
+            TurnItem::ToolResult { call_id, output } if call_id == "step_2" => Some(output),
+            _ => None,
+        })
+        .expect("step_2 ToolResult");
+    assert!(step2_tool_result.get("board_updates").is_none());
+
+    // On finish, worker-auth automatically posted PostKind::Finish and released all active path claims!
+    assert!(board.active_claims().await.unwrap().is_empty());
+    let all_posts = board.read_since(0, 50).await.unwrap();
+    assert!(all_posts.iter().any(|p| {
+        p.author == "worker-auth"
+            && p.kind == PostKind::Finish
+            && p.paths == vec!["src/auth/token.rs".to_string()]
+    }));
+}
+
+#[tokio::test]
+async fn concurrent_worktree_peers_coordinate_via_board_and_enforce_shared_token_budget() {
+    let repo = init_temp_git_repo();
+    let wt_base = tempfile::tempdir().unwrap();
+    let board: Arc<dyn BoardStore> = Arc::new(MemoryBoardStore::new());
+    let charter = swarm_charter(vec!["gemini-4-hydrogen"]);
+
+    // 1. Overlapping concurrent path claim on the shared board fails closed BEFORE running!
+    board
+        .claim_paths("peer-lock", &["src/alpha/**".to_string()])
+        .await
+        .unwrap();
+    let blocked_runner = CodeSpaceRunner::new(
+        repo.path(),
+        "gemini-4-hydrogen",
+        Arc::new(FixtureAdapter::new([])),
+        Arc::new(AlwaysApprove),
+    )
+    .with_worktree(true)
+    .with_worktree_base(wt_base.path())
+    .with_allowed_paths(["src/alpha/mod.txt"])
+    .with_board(board.clone(), "worker-alpha");
+    let overlap_err = blocked_runner
+        .run("Should fail preflight claim")
+        .await
+        .unwrap_err();
+    assert!(matches!(overlap_err, AfcError::SliceScopeViolation { .. }));
+    board.release_claims("peer-lock", &[]).await.unwrap();
+
+    // 2. Two disjoint `--worktree --allow-path` peers run concurrently, apply patches back to
+    //    `repo`, release board claims, and leave zero stray worktrees!
+    let parent_control = RunControl::new();
+    let shared_budget = Arc::new(TokenBudget::new(Some(5_000), parent_control.clone()));
+
+    let model_alpha = Arc::new(ScriptedModel::new(vec![(
+        "Upgrade alpha",
+        vec![
+            turn_exec("a1", "printf 'alpha-v2\n' > src/alpha/mod.txt", 80, 20),
+            turn_finish(
+                "a2",
+                "Alpha upgraded to v2",
+                "Checked src/alpha/mod.txt",
+                vec!["src/alpha/mod.txt"],
+                90,
+                20,
+            ),
+        ],
+    )]));
+    let model_beta = Arc::new(ScriptedModel::new(vec![(
+        "Upgrade beta",
+        vec![
+            turn_exec("b1", "printf 'beta-v2\n' > src/beta/mod.txt", 80, 20),
+            turn_finish(
+                "b2",
+                "Beta upgraded to v2",
+                "Checked src/beta/mod.txt",
+                vec!["src/beta/mod.txt"],
+                90,
+                20,
+            ),
+        ],
+    )]));
+
+    let runner_alpha = CodeSpaceRunner::new(
+        repo.path(),
+        "gemini-4-hydrogen",
+        model_alpha,
+        Arc::new(AlwaysApprove),
+    )
+    .with_charter(charter.clone(), CharterAuthorityMode::ClientBundled)
+    .with_worktree(true)
+    .with_worktree_base(wt_base.path())
+    .with_allowed_paths(["src/alpha/**"])
+    .with_board(board.clone(), "worker-alpha")
+    .with_control(parent_control.child())
+    .with_receipt_observer(shared_budget.clone());
+
+    let runner_beta = CodeSpaceRunner::new(
+        repo.path(),
+        "gemini-4-hydrogen",
+        model_beta,
+        Arc::new(AlwaysApprove),
+    )
+    .with_charter(charter, CharterAuthorityMode::ClientBundled)
+    .with_worktree(true)
+    .with_worktree_base(wt_base.path())
+    .with_allowed_paths(["src/beta/**"])
+    .with_board(board.clone(), "worker-beta")
+    .with_control(parent_control.child())
+    .with_receipt_observer(shared_budget.clone());
+
+    let (res_a, res_b) = tokio::join!(
+        runner_alpha.run("Upgrade alpha module"),
+        runner_beta.run("Upgrade beta module")
+    );
+    assert_eq!(res_a.unwrap().status, RunStatus::Completed);
+    assert_eq!(res_b.unwrap().status, RunStatus::Completed);
+
     assert_eq!(
         std::fs::read_to_string(repo.path().join("src/alpha/mod.txt")).unwrap(),
         "alpha-v2\n"
@@ -406,233 +577,71 @@ async fn swarm_four_phase_neon_hydrogen_parallel_scouts_and_disjoint_merge() {
         std::fs::read_to_string(repo.path().join("src/beta/mod.txt")).unwrap(),
         "beta-v2\n"
     );
-
-    // Verify every detached worktree was torn down cleanly.
     assert_eq!(count_dir_entries(wt_base.path()), 0);
-}
+    assert!(board.active_claims().await.unwrap().is_empty());
+    assert_eq!(shared_budget.receipts().len(), 4);
+    assert_eq!(shared_budget.used_tokens(), 420);
 
-#[tokio::test]
-async fn read_only_scout_violation_rolls_back_and_fails_closed() {
-    let repo = init_temp_git_repo();
-    let wt_base = tempfile::tempdir().unwrap();
+    // 3. Shared TokenBudget breach cancels sibling mid-flight, releases crashed worker's board
+    //    claims, and tears down all detached worktrees!
+    let tight_control = RunControl::new();
+    let tight_budget = Arc::new(TokenBudget::new(Some(300), tight_control.clone()));
 
-    // Direct ReadOnlyGuardExecutor rollback check on a local workspace.
-    let shell = ShellExecutor::new(ShellExecutorConfig::new(repo.path()));
-    let guard_exec = ReadOnlyGuardExecutor::new(shell, repo.path()).unwrap();
-    let err = guard_exec
-        .execute("printf 'corrupted' > src/alpha/mod.txt && touch stray.txt")
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, AfcError::ReadOnlyViolation { modified_paths, .. }
-            if modified_paths.contains(&"src/alpha/mod.txt".to_string())
-            && modified_paths.contains(&"stray.txt".to_string())
-        )
-    );
-    // Verify automatic rollback restored original file and removed stray created file!
-    assert_eq!(
-        std::fs::read_to_string(repo.path().join("src/alpha/mod.txt")).unwrap(),
-        "alpha-v1\n"
-    );
-    assert!(!repo.path().join("stray.txt").exists());
-
-    // End-to-end swarm scout ReadOnlyViolation cancels siblings and tears down worktrees.
-    let lead_model = Arc::new(RoutingSwarmModel::new(vec![]));
-    let worker_model = Arc::new(RoutingSwarmModel::new(vec![
-        (
-            "scout 'rogue'",
-            vec![turn_exec(
-                "r_1",
-                "printf 'mutated' > src/alpha/mod.txt",
-                40,
-                10,
-            )],
-        ),
-        (
-            "scout 'good'",
-            vec![turn_finish("g_1", "Clean scout", "Read only", 40, 10)],
-        ),
-    ]));
-    let factory =
-        Arc::new(WorktreeSandboxFactory::new(repo.path()).with_worktree_base(wt_base.path()));
-    let runner = SwarmSpaceRunner::new(
-        repo.path(),
-        "gemini-4-neon",
-        "gemini-4-hydrogen",
-        lead_model,
-        worker_model,
-        Arc::new(AlwaysApprove),
-    )
-    .with_sandbox_factory(factory)
-    .with_scout_targets(vec![
-        ScoutTarget::new("rogue", "src/alpha", "Rogue"),
-        ScoutTarget::new("good", "src/beta", "Good"),
-    ]);
-
-    let err = runner.run("Scout repo").await.unwrap_err();
-    assert!(matches!(err, AfcError::ReadOnlyViolation { .. }));
-    assert_eq!(count_dir_entries(wt_base.path()), 0);
-}
-
-#[tokio::test]
-async fn slice_scope_violation_cancels_sibling_and_tears_down_all_worktrees() {
-    let repo = init_temp_git_repo();
-    let wt_base = tempfile::tempdir().unwrap();
-
-    let plan_json = serde_json::to_string(&SwarmPlan::ParallelSlices {
-        slices: vec![
-            SwarmSlice {
-                slice_id: "slice-bad".to_string(),
-                brief: "Should only touch alpha".to_string(),
-                owned_paths: vec!["src/alpha/**".to_string()],
-                verification_command: "true".to_string(),
-            },
-            SwarmSlice {
-                slice_id: "slice-slow-sibling".to_string(),
-                brief: "Slow sibling in beta".to_string(),
-                owned_paths: vec!["src/beta/**".to_string()],
-                verification_command: "true".to_string(),
-            },
-        ],
-    })
-    .unwrap();
-
-    let lead_model = Arc::new(RoutingSwarmModel::new(vec![(
-        "Lead Planner",
-        vec![turn_finish("p1", &plan_json, "Planned", 50, 20)],
+    let over_budget_model = Arc::new(ScriptedModel::new(vec![(
+        "Burn budget",
+        vec![turn_finish("ob1", "done", "ok", vec![], 250, 100)], // 350 > 300!
     )]));
-
-    // `slice-bad` immediately edits src/beta/mod.txt (OUT OF SCOPE!) and finishes;
-    // `slice-slow-sibling` sleeps in model query and MUST be cancelled mid-flight!
-    struct SiblingCancelModel;
+    struct ParkedSiblingModel;
     #[async_trait]
-    impl ModelClient for SiblingCancelModel {
-        async fn query(&self, request: &TurnRequest) -> AfcResult<TurnResponse> {
-            let prompt = request
-                .items
-                .iter()
-                .find_map(|i| match i {
-                    TurnItem::Text { content, .. } => Some(content.as_str()),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            if prompt.contains("slice-slow-sibling") {
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                Ok(turn_finish("slow_f", "too late", "never", 10, 10))
-            } else if request.items.len() == 1 {
-                let mut t = turn_exec("bad_1", "printf 'trespass' > src/beta/mod.txt", 30, 10);
-                t.model = request.model.clone();
-                Ok(t)
-            } else {
-                let mut t = turn_finish("bad_2", "done", "done", 30, 10);
-                t.model = request.model.clone();
-                Ok(t)
-            }
+    impl ModelClient for ParkedSiblingModel {
+        async fn query(&self, req: &TurnRequest) -> AfcResult<TurnResponse> {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let mut r = turn_finish("never", "late", "late", vec![], 10, 10);
+            r.model = req.model.clone();
+            Ok(r)
         }
     }
 
-    let factory =
-        Arc::new(WorktreeSandboxFactory::new(repo.path()).with_worktree_base(wt_base.path()));
-    let runner = SwarmSpaceRunner::new(
+    let r1 = CodeSpaceRunner::new(
         repo.path(),
-        "gemini-4-neon",
         "gemini-4-hydrogen",
-        lead_model,
-        Arc::new(SiblingCancelModel),
+        over_budget_model,
         Arc::new(AlwaysApprove),
     )
-    .with_sandbox_factory(factory)
-    .with_max_parallel_workers(2);
+    .with_worktree(true)
+    .with_worktree_base(wt_base.path())
+    .with_allowed_paths(["src/alpha/**"])
+    .with_board(board.clone(), "fast-burner")
+    .with_control(tight_control.child())
+    .with_receipt_observer(tight_budget.clone());
+
+    let r2 = CodeSpaceRunner::new(
+        repo.path(),
+        "gemini-4-hydrogen",
+        Arc::new(ParkedSiblingModel),
+        Arc::new(AlwaysApprove),
+    )
+    .with_worktree(true)
+    .with_worktree_base(wt_base.path())
+    .with_allowed_paths(["src/beta/**"])
+    .with_board(board.clone(), "parked-sibling")
+    .with_control(tight_control.child())
+    .with_receipt_observer(tight_budget);
 
     let start = std::time::Instant::now();
-    let err = runner
-        .run("Test scope violation cancellation")
-        .await
-        .unwrap_err();
-    assert!(matches!(
-        err,
-        AfcError::SliceScopeViolation { ref slice_id, ref out_of_scope_paths, .. }
-            if slice_id == "slice-bad" && out_of_scope_paths == &vec!["src/beta/mod.txt".to_string()]
-    ));
-    // Sibling was cancelled immediately rather than waiting 30s!
+    let (e1, e2) = tokio::join!(r1.run("Burn budget"), r2.run("Wait forever"));
+    assert!(matches!(e1.unwrap_err(), AfcError::BudgetExceeded { .. }));
+    assert_eq!(e2.unwrap().status, RunStatus::Cancelled);
     assert!(start.elapsed() < Duration::from_secs(5));
-    // Every worktree (both bad and cancelled sibling) was torn down!
     assert_eq!(count_dir_entries(wt_base.path()), 0);
-    // Integration repo remains untouched.
-    assert_eq!(
-        std::fs::read_to_string(repo.path().join("src/beta/mod.txt")).unwrap(),
-        "beta-v1\n"
+    assert!(
+        board.active_claims().await.unwrap().is_empty(),
+        "failed and cancelled workers must release all active board path claims"
     );
-}
-
-#[tokio::test]
-async fn swarm_enforces_charter_model_allowlist_for_both_lead_and_worker() {
-    let repo = init_temp_git_repo();
-    let charter = swarm_charter(vec!["gemini-4-neon"]); // worker model NOT permitted!
-
-    let dummy = Arc::new(FixtureAdapter::new([]));
-    let runner = SwarmSpaceRunner::new(
-        repo.path(),
-        "gemini-4-neon",
-        "gemini-4-hydrogen",
-        dummy.clone(),
-        dummy,
-        Arc::new(AlwaysApprove),
-    )
-    .with_charter(charter, CharterAuthorityMode::ClientBundled);
-
-    let err = runner.run("Should fail preflight").await.unwrap_err();
-    assert!(matches!(
-        err,
-        AfcError::CharterDenied(msg) if msg.contains("gemini-4-hydrogen")
-    ));
-}
-
-#[tokio::test]
-async fn swarm_max_total_tokens_cancels_siblings_and_tears_down() {
-    let repo = init_temp_git_repo();
-    let wt_base = tempfile::tempdir().unwrap();
-    let lead_model = Arc::new(RoutingSwarmModel::new(vec![]));
-    let worker_model = Arc::new(
-        RoutingSwarmModel::new(vec![
-            (
-                "scout 's1'",
-                vec![turn_finish("s1_f", "done", "ok", 400, 200)], // 600 > 500 cap!
-            ),
-            (
-                "scout 's2'",
-                vec![turn_finish("s2_f", "done", "ok", 400, 200)],
-            ),
-        ])
-        .with_delay(Duration::from_millis(20)),
-    );
-
-    let factory =
-        Arc::new(WorktreeSandboxFactory::new(repo.path()).with_worktree_base(wt_base.path()));
-    let runner = SwarmSpaceRunner::new(
-        repo.path(),
-        "gemini-4-neon",
-        "gemini-4-hydrogen",
-        lead_model,
-        worker_model,
-        Arc::new(AlwaysApprove),
-    )
-    .with_sandbox_factory(factory)
-    .with_scout_targets(vec![
-        ScoutTarget::new("s1", "src/alpha", "a"),
-        ScoutTarget::new("s2", "src/beta", "b"),
-    ])
-    .with_max_total_tokens(500);
-
-    let err = runner.run("Exceed token budget").await.unwrap_err();
-    assert!(matches!(err, AfcError::BudgetExceeded { .. }));
-    assert_eq!(count_dir_entries(wt_base.path()), 0);
 }
 
 #[tokio::test]
 async fn final_step_finish_only_notice_enforcement_and_keep_alive_heartbeat() {
-    // 1. Verify penultimate step_budget_notice, final-step ToolChoicePolicy::FinishOnly,
-    //    and periodic CommandExecutor::keep_alive during a slow model turn.
     let keep_alive_ticks = Arc::new(AtomicUsize::new(0));
 
     struct HeartbeatExecutor {
@@ -654,11 +663,11 @@ async fn final_step_finish_only_notice_enforcement_and_keep_alive_heartbeat() {
     }
 
     let model = Arc::new(
-        RoutingSwarmModel::new(vec![(
+        ScriptedModel::new(vec![(
             "two-step",
             vec![
                 turn_exec("c1", "echo hi", 50, 10),
-                turn_finish("c2", "Finished on final step", "Verified", 60, 20),
+                turn_finish("c2", "Finished on final step", "Verified", vec![], 60, 20),
             ],
         )])
         .with_delay(Duration::from_millis(65)),
@@ -697,7 +706,6 @@ async fn final_step_finish_only_notice_enforcement_and_keep_alive_heartbeat() {
     assert_eq!(recorded[0].tool_choice, None);
     assert_eq!(recorded[1].tool_choice, Some(ToolChoicePolicy::FinishOnly));
 
-    // Verify penultimate exec ToolResult included `step_budget_notice`.
     let has_notice = recorded[1].items.iter().any(|item| match item {
         TurnItem::ToolResult { output, .. } => output.get("step_budget_notice").is_some(),
         _ => false,
@@ -707,8 +715,7 @@ async fn final_step_finish_only_notice_enforcement_and_keep_alive_heartbeat() {
         "penultimate ToolResult must carry step_budget_notice"
     );
 
-    // 2. If a model defies FinishOnly on final step and calls exec, usage is recorded first
-    //    and the turn fails closed with InvalidProtocol.
+    // Defying FinishOnly on final step records usage first and fails closed with InvalidProtocol.
     let defiant_model = Arc::new(FixtureAdapter::new([
         FixtureTurn::exec("d1", "echo step1"),
         FixtureTurn::exec("d2", "echo defiant_step2"),
@@ -753,28 +760,25 @@ async fn tool_choice_finish_only_wire_encoding_across_all_adapters_and_gateway()
         metadata: BTreeMap::new(),
     };
 
-    // Gemini: allowedFunctionNames narrowed to ["finish"].
     let gem = encode_gemini_request(&req, &GeminiWireOptions::default()).unwrap();
     assert_eq!(
         gem["toolConfig"]["functionCallingConfig"]["allowedFunctionNames"],
         json!(["finish"])
     );
 
-    // OpenAI: tool_choice narrowed to {type: "function", name: "finish"}.
     let oai = encode_responses_request(&req, &OpenAiWireOptions::default()).unwrap();
     assert_eq!(
         oai["tool_choice"],
         json!({"type": "function", "name": "finish"})
     );
 
-    // Anthropic (with adaptive thinking): tools narrowed strictly to [finish].
     let mut anth_req = req.clone();
     anth_req.model = "claude-sonnet-5-5".to_string();
     let anth = encode_anthropic_request(&anth_req, &AnthropicWireOptions::default()).unwrap();
     let anth_tools = anth["tools"].as_array().unwrap();
     assert_eq!(anth_tools.len(), 1);
     assert_eq!(anth_tools[0]["name"], "finish");
-    // Anthropic (without effort): tool_choice explicitly forces finish.
+
     anth_req.reasoning_effort = None;
     let anth_no_effort =
         encode_anthropic_request(&anth_req, &AnthropicWireOptions::default()).unwrap();
@@ -783,7 +787,6 @@ async fn tool_choice_finish_only_wire_encoding_across_all_adapters_and_gateway()
         json!({"type": "tool", "name": "finish"})
     );
 
-    // GatewayAdapter -> TurnHandler propagation of ToolChoicePolicy::FinishOnly.
     struct TestAuth;
     #[async_trait]
     impl afc::adapters::Authenticator for TestAuth {
@@ -872,7 +875,6 @@ async fn tool_choice_finish_only_wire_encoding_across_all_adapters_and_gateway()
         Some(ToolChoicePolicy::FinishOnly)
     );
 
-    // Ensure GatewayTurnRequest roundtrips tool_choice cleanly.
     let wire_json = serde_json::to_string(&GatewayTurnRequest {
         contract_version: afc::core::CONTRACT_VERSION.to_string(),
         session_id: "sess-1".into(),
@@ -903,7 +905,6 @@ async fn hierarchical_run_control_propagates_parent_cancel_without_cancelling_pa
     assert!(parent.is_cancelled());
     assert!(child_b.is_cancelled());
 
-    // A child created after parent cancellation starts cancelled immediately.
     let late_child = parent.child();
     assert!(late_child.is_cancelled());
 }

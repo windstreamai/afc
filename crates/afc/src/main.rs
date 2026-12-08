@@ -4,19 +4,20 @@ mod progress;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use afc::{
-    AlwaysApprove, ApprovalGate, CharterAuthorityMode, CharterReceiptRef, CharterSpec,
-    CodeSpaceRunner, CommandExecutor, DEFAULT_MAX_PARALLEL_WORKERS, DEFAULT_TEARDOWN_TIMEOUT,
-    EndpointPolicy, EventSink, ExecGateway, ExecGatewayConfig, FixtureAdapter, FixtureTurn,
+    AlwaysApprove, ApprovalGate, BoardPost, BoardStore, CharterAuthorityMode, CharterReceiptRef,
+    CharterSpec, CodeSpaceRunner, CommandExecutor, DEFAULT_TEARDOWN_TIMEOUT, EndpointPolicy,
+    EventSink, ExecGateway, ExecGatewayConfig, FileBoardStore, FixtureAdapter, FixtureTurn,
     GeminiConfig, GeminiGenerateContentAdapter, JsonRunStore, ModelClient, ModelCommandReviewer,
-    ModelReviewerConfig, NoopEventSink, OpenAiConfig, OpenAiResponsesAdapter, PromptApprovalGate,
-    ReasoningEffort, RetryModelClient, RetryPolicy, ReviewerProvider, RunControl, RunState,
-    ScoutTarget, SecretRedactor, ShellExecutor, ShellExecutorConfig, SwarmReceipt,
-    SwarmSpaceRunner, TurnItem, WrapperExecutor, WrapperExecutorConfig, split_shell_words,
-    teardown_executor, validate_gemini_model_name,
+    ModelReviewerConfig, NewBoardPost, NoopEventSink, OpenAiConfig, OpenAiResponsesAdapter,
+    PathClaim, PostKind, PromptApprovalGate, ReasoningEffort, RetryModelClient, RetryPolicy,
+    ReviewerProvider, RunControl, RunState, SecretRedactor, ShellExecutor, ShellExecutorConfig,
+    TurnItem, WrapperExecutor, WrapperExecutorConfig, split_shell_words, teardown_executor,
+    validate_gemini_model_name,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use credentials::{
@@ -61,14 +62,16 @@ enum EffortArg {
     Low,
     Medium,
     High,
+    None,
 }
 
-impl From<EffortArg> for ReasoningEffort {
-    fn from(value: EffortArg) -> Self {
-        match value {
-            EffortArg::Low => Self::Low,
-            EffortArg::Medium => Self::Medium,
-            EffortArg::High => Self::High,
+impl EffortArg {
+    fn into_reasoning_effort(self) -> Option<ReasoningEffort> {
+        match self {
+            Self::Low => Some(ReasoningEffort::Low),
+            Self::Medium => Some(ReasoningEffort::Medium),
+            Self::High => Some(ReasoningEffort::High),
+            Self::None => Option::None,
         }
     }
 }
@@ -77,115 +80,122 @@ impl From<EffortArg> for ReasoningEffort {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Run a live bounded `code` space task against an explicit OpenAI, Gemini, or Anthropic model.
+    /// Run a bounded `code` space task against an OpenAI, Gemini, or Anthropic model.
     ///
-    /// Credentials are resolved env-first (`OPENAI_API_KEY` for `openai`, `GEMINI_API_KEY`
-    /// then `GOOGLE_API_KEY` for `gemini`, `ANTHROPIC_API_KEY` for `anthropic`) with an optional read-only macOS Keychain fallback
-    /// (service `afc` by default; disable with `--no-keychain`). Active credentials are
-    /// automatically registered with secret redaction. Commands require interactive approval
-    /// unless `--yes` is passed. `--provider`/`--model` fall back to the `AFC_PROVIDER`/`AFC_MODEL`
-    /// environment variables when omitted (explicit flags always win; no default is substituted).
+    /// Pass a consolidated model slug with `-m` (e.g. `-m gemini-4-carbon-high`,
+    /// `-m gpt-6-astra`, `-m anthropic/claude-sonnet-5-5`, or `-m openai/custom-model-medium`),
+    /// or set `AFC_MODEL`. Credentials resolve env-first (`OPENAI_API_KEY`,
+    /// `GEMINI_API_KEY`/`GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`) with read-only macOS Keychain
+    /// fallback and active-secret redaction. Commands require approval unless `-y`/`--yes` is set.
     Run {
-        /// Explicit model provider (`openai`, `gemini`, or `anthropic`; falls back to `AFC_PROVIDER`; no silent default).
-        #[arg(long, value_enum)]
-        provider: Option<ProviderArg>,
-        /// Explicit model identifier (falls back to `AFC_MODEL`; never silently substituted).
-        #[arg(long)]
+        /// Model slug `[provider/]model[-low|-medium|-high|-none]` (falls back to `AFC_MODEL`).
+        #[arg(short = 'm', long)]
         model: Option<String>,
-        /// Explicit reasoning effort level (defaults to `medium`; use `--no-effort` to omit).
-        #[arg(long, value_enum, default_value_t = EffortArg::Medium, conflicts_with = "no_effort")]
-        effort: EffortArg,
-        /// Omit `reasoning_effort` from outbound model requests.
-        #[arg(long)]
-        no_effort: bool,
-        /// Independent advisory auditor provider (never grants execution authority).
-        #[arg(long, value_enum, requires = "reviewer_model")]
-        reviewer_provider: Option<ProviderArg>,
-        /// Explicit advisory auditor model.
-        #[arg(long, requires = "reviewer_provider")]
-        reviewer_model: Option<String>,
-        /// Auditor effort; inherits primary effort when omitted.
-        #[arg(long, value_enum, requires_all = ["reviewer_provider", "reviewer_model"])]
-        reviewer_effort: Option<EffortArg>,
-        /// Auditor endpoint override validated by provider policy.
-        #[arg(long, requires_all = ["reviewer_provider", "reviewer_model"])]
-        reviewer_endpoint: Option<String>,
-        /// Workspace directory rooted for command execution and ancestor `AGENTS.md` discovery.
+        /// Explicit reasoning effort override (`low`, `medium`, `high`, or `none`).
+        #[arg(long, value_enum, conflicts_with = "no_effort")]
+        effort: Option<EffortArg>,
+        /// Workspace directory for command execution and ancestor `AGENTS.md` discovery.
         #[arg(short = 'C', long, default_value = ".")]
         cwd: PathBuf,
-        /// Maximum number of agent turns before stopping.
-        #[arg(long, default_value_t = 20)]
-        max_steps: u32,
-        /// Optional maximum output token limit per model turn.
-        #[arg(long)]
-        max_output_tokens: Option<u32>,
-        /// Per-turn HTTP request timeout in seconds (must be >= 1).
-        #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..))]
-        timeout_secs: u64,
-        /// Operator ceiling for model-requested exec timeouts in seconds (>= 1).
-        #[arg(long, default_value_t = 1800, value_parser = clap::value_parser!(u64).range(1..))]
-        max_exec_timeout_secs: u64,
-        /// Optional aggregate total token ceiling across all turns/workers (>= 1).
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-        max_total_tokens: Option<u64>,
-        /// Enable the 4-phase bounded Swarm orchestrator (RFC 0003: scouts -> plan -> parallel worktree slices -> integration).
-        #[arg(
-            long,
-            conflicts_with_all = ["exec_cmd", "exec_endpoint", "exec_teardown_endpoint"]
-        )]
-        swarm: bool,
-        /// Optional worker model provider for Swarm scouts and parallel slice builders (defaults to lead `--provider`).
-        #[arg(long, value_enum, requires = "swarm")]
-        worker_provider: Option<ProviderArg>,
-        /// Optional worker model identifier for Swarm scouts and parallel slice builders (defaults to lead `--model`).
-        #[arg(long, requires = "swarm")]
-        worker_model: Option<String>,
-        /// Maximum concurrent Swarm workers (1..=16).
-        #[arg(long, default_value_t = DEFAULT_MAX_PARALLEL_WORKERS as u16, requires = "swarm", value_parser = clap::value_parser!(u16).range(1..=16))]
-        max_workers: u16,
-        /// Target path hints for Phase 1 read-only Swarm scouts (repeatable).
-        #[arg(long = "scout-path", requires = "swarm")]
-        scout_paths: Vec<String>,
-        /// Delegate each approved command to a sandbox CLI wrapper (argv-split, no extra host shell),
-        /// e.g. `"docker exec -i devbox /bin/bash -c"`.
-        #[arg(long, conflicts_with = "exec_endpoint")]
-        exec_cmd: Option<String>,
-        /// Delegate each approved command to a remote `afc.exec.v1` HTTP endpoint
-        /// (reads optional bearer token from `AFC_EXEC_TOKEN`).
-        #[arg(long, conflicts_with = "exec_cmd")]
-        exec_endpoint: Option<String>,
-        /// Optional idempotent teardown endpoint (`POST`) invoked on exit or abort when using `--exec-endpoint`.
-        #[arg(long, requires = "exec_endpoint")]
-        exec_teardown_endpoint: Option<String>,
-        /// Additional query attempts for retryable transport errors only (1s backoff, capped at 30s).
-        #[arg(long, default_value_t = 0)]
-        retries: u32,
-        /// Optional endpoint override (validated strictly by the provider's EndpointPolicy).
-        #[arg(long)]
-        endpoint: Option<String>,
-        /// Optional JSON `CharterSpec` file path; defaults to a neutral OSS charter permitting `--model`.
-        #[arg(long)]
-        charter: Option<PathBuf>,
-        /// Optional directory where the durable JSON run snapshot and JSONL event log are saved.
-        #[arg(long)]
-        output_dir: Option<PathBuf>,
-        /// macOS Keychain service name used when env vars are unset (read-only lookup).
-        #[arg(long, default_value = DEFAULT_KEYCHAIN_SERVICE)]
-        keychain_service: String,
-        /// Disable macOS Keychain credential fallback (require environment variables only).
-        #[arg(long)]
-        no_keychain: bool,
         /// Auto-approve proposed shell commands (skips interactive terminal approval prompt).
-        #[arg(long)]
+        #[arg(short = 'y', long)]
         yes: bool,
-        /// Emit machine-readable JSON output instead of human-readable text.
-        #[arg(long)]
-        json: bool,
         /// Suppress live progress; print only a strict 3-line summary.
         #[arg(short = 'q', long, conflicts_with = "json")]
         quiet: bool,
+        /// Emit machine-readable `RunState` JSON output instead of human-readable text.
+        #[arg(long)]
+        json: bool,
+        /// Directory where the durable JSON run snapshot and JSONL event log are saved.
+        #[arg(long)]
+        output_dir: Option<PathBuf>,
+        /// Enforce fail-closed read-only workspace execution (rolls back mutations on violation).
+        #[arg(long, conflicts_with_all = ["allow_paths", "exec_endpoint"])]
+        read_only: bool,
+        /// Restrict file modifications to matching relative paths/globs (repeatable; rolls back out-of-scope edits).
+        #[arg(long = "allow-path", value_name = "GLOB", conflicts_with_all = ["read_only", "exec_endpoint"])]
+        allow_paths: Vec<String>,
+        /// Execute inside an isolated detached Git worktree and apply verified changes back on `finish`.
+        #[arg(long, conflicts_with_all = ["exec_cmd", "exec_endpoint"])]
+        worktree: bool,
+        /// Attach to a shared JSONL coordination board (`AFC_BOARD` fallback) for mid-flight updates and path claims.
+        #[arg(long, value_name = "PATH")]
+        board: Option<PathBuf>,
+        /// Agent roster handle on `--board` (`AFC_AGENT` fallback, e.g. `scout-1` or `worker-auth`).
+        #[arg(long = "as", value_name = "NAME")]
+        agent_name: Option<String>,
+        /// Delegate each approved command to a sandbox CLI wrapper (argv-split, no extra host shell),
+        /// e.g. `"hourglass exec sbx-1 --"` or `"docker exec -i devbox /bin/bash -c"`.
+        #[arg(long, conflicts_with = "exec_endpoint")]
+        exec_cmd: Option<String>,
+        /// Maximum number of agent turns before stopping.
+        #[arg(long, default_value_t = 20)]
+        max_steps: u32,
+        /// Optional aggregate total token ceiling across turns (>= 1).
+        #[arg(
+            long = "max-tokens",
+            alias = "max-total-tokens",
+            value_parser = clap::value_parser!(u64).range(1..)
+        )]
+        max_tokens: Option<u64>,
+        /// Optional JSON `CharterSpec` file path; defaults to a neutral OSS charter permitting `--model`.
+        #[arg(long)]
+        charter: Option<PathBuf>,
+
+        // --- Hidden plumbing & backwards-compatibility flags ---
+        /// Explicit model provider (`openai`, `gemini`, or `anthropic`; falls back to `AFC_PROVIDER`).
+        #[arg(long, value_enum, hide = true)]
+        provider: Option<ProviderArg>,
+        /// Legacy alias for `--effort none`.
+        #[arg(long, hide = true)]
+        no_effort: bool,
+        /// Independent advisory auditor provider (never grants execution authority).
+        #[arg(long, value_enum, requires = "reviewer_model", hide = true)]
+        reviewer_provider: Option<ProviderArg>,
+        /// Explicit advisory auditor model.
+        #[arg(long, requires = "reviewer_provider", hide = true)]
+        reviewer_model: Option<String>,
+        /// Auditor effort; inherits primary effort when omitted.
+        #[arg(long, value_enum, requires_all = ["reviewer_provider", "reviewer_model"], hide = true)]
+        reviewer_effort: Option<EffortArg>,
+        /// Auditor endpoint override validated by provider policy.
+        #[arg(long, requires_all = ["reviewer_provider", "reviewer_model"], hide = true)]
+        reviewer_endpoint: Option<String>,
+        /// Optional maximum output token limit per model turn.
+        #[arg(long, hide = true)]
+        max_output_tokens: Option<u32>,
+        /// Per-turn HTTP request timeout in seconds (must be >= 1).
+        #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..), hide = true)]
+        timeout_secs: u64,
+        /// Operator ceiling for model-requested exec timeouts in seconds (>= 1).
+        #[arg(long, default_value_t = 1800, value_parser = clap::value_parser!(u64).range(1..), hide = true)]
+        max_exec_timeout_secs: u64,
+        /// Delegate each approved command to a remote `afc.exec.v1` HTTP endpoint (`AFC_EXEC_TOKEN` bearer).
+        #[arg(long, conflicts_with = "exec_cmd", hide = true)]
+        exec_endpoint: Option<String>,
+        /// Optional idempotent teardown endpoint (`POST`) invoked on exit when using `--exec-endpoint`.
+        #[arg(long, requires = "exec_endpoint", hide = true)]
+        exec_teardown_endpoint: Option<String>,
+        /// Additional query attempts for retryable transport errors only (1s backoff, capped at 30s).
+        #[arg(long, default_value_t = 2, hide = true)]
+        retries: u32,
+        /// Optional endpoint override (validated strictly by the provider's EndpointPolicy).
+        #[arg(long, hide = true)]
+        endpoint: Option<String>,
+        /// macOS Keychain service name used when env vars are unset (read-only lookup).
+        #[arg(long, default_value = DEFAULT_KEYCHAIN_SERVICE, hide = true)]
+        keychain_service: String,
+        /// Disable macOS Keychain credential fallback (require environment variables only).
+        #[arg(long, hide = true)]
+        no_keychain: bool,
+
         /// Task prompt for the bounded `code` space agent.
         task: String,
+    },
+    /// Coordinate concurrent agents via an append-only shared JSONL message and path-claim board.
+    Board {
+        #[command(subcommand)]
+        action: BoardCommands,
     },
     /// Run a complete 100% offline fixture `code` space demo in a temporary directory.
     ///
@@ -210,6 +220,104 @@ enum Commands {
         #[arg(long)]
         json: bool,
         /// Print only a strict 3-line summary.
+        #[arg(short = 'q', long, conflicts_with = "json")]
+        quiet: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum BoardCommands {
+    /// Append a message or finding to the shared coordination board.
+    Post {
+        /// Path to the `.jsonl` board file (falls back to `AFC_BOARD`).
+        #[arg(long)]
+        board: Option<PathBuf>,
+        /// Author agent handle (falls back to `AFC_AGENT`).
+        #[arg(long = "as")]
+        agent_name: Option<String>,
+        /// Semantic post kind (`note`, `brief`, `finding`, `verdict`, `blocker`, `finish`).
+        #[arg(long, default_value = "note")]
+        kind: String,
+        /// Explicit `@recipient` mention (repeatable; `@handles` in message text are also extracted).
+        #[arg(long = "mention")]
+        mentions: Vec<String>,
+        /// Associated relative file path or glob (repeatable).
+        #[arg(long = "path")]
+        paths: Vec<String>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+        /// Print compact single-line confirmation.
+        #[arg(short = 'q', long, conflicts_with = "json")]
+        quiet: bool,
+        /// Message body to post.
+        message: String,
+    },
+    /// Read sequenced messages from the shared coordination board.
+    Read {
+        /// Path to the `.jsonl` board file (falls back to `AFC_BOARD`).
+        #[arg(long)]
+        board: Option<PathBuf>,
+        /// Return only posts with `seq > since`.
+        #[arg(long, default_value_t = 0)]
+        since: u64,
+        /// Filter to posts relevant to `<NAME>` (`@<NAME>`, `@all`, or broadcast posts, excluding self).
+        #[arg(long = "for", value_name = "NAME")]
+        for_agent: Option<String>,
+        /// Maximum number of posts to return.
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+        /// Print compact one-line-per-post output.
+        #[arg(short = 'q', long, conflicts_with = "json")]
+        quiet: bool,
+    },
+    /// Atomically claim one or more relative paths/globs on the board (fails closed on peer overlap).
+    Claim {
+        /// Path to the `.jsonl` board file (falls back to `AFC_BOARD`).
+        #[arg(long)]
+        board: Option<PathBuf>,
+        /// Owner agent handle (falls back to `AFC_AGENT`).
+        #[arg(long = "as")]
+        agent_name: Option<String>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+        /// Print compact confirmation.
+        #[arg(short = 'q', long, conflicts_with = "json")]
+        quiet: bool,
+        /// Relative file paths or globs to claim.
+        #[arg(required = true, num_args = 1..)]
+        paths: Vec<String>,
+    },
+    /// Release active path claims held by an agent (releases all claims for `--as` when no paths are listed).
+    Release {
+        /// Path to the `.jsonl` board file (falls back to `AFC_BOARD`).
+        #[arg(long)]
+        board: Option<PathBuf>,
+        /// Owner agent handle (falls back to `AFC_AGENT`).
+        #[arg(long = "as")]
+        agent_name: Option<String>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+        /// Print compact confirmation.
+        #[arg(short = 'q', long, conflicts_with = "json")]
+        quiet: bool,
+        /// Specific path patterns to release (omit to release all claims held by `--as`).
+        paths: Vec<String>,
+    },
+    /// List all currently active path claims on the board.
+    Claims {
+        /// Path to the `.jsonl` board file (falls back to `AFC_BOARD`).
+        #[arg(long)]
+        board: Option<PathBuf>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+        /// Print compact one-line-per-claim output.
         #[arg(short = 'q', long, conflicts_with = "json")]
         quiet: bool,
     },
@@ -323,63 +431,12 @@ fn build_provider_client(
     }
 }
 
-fn print_swarm_summary(receipt: &SwarmReceipt, redactor: Option<&SecretRedactor>) {
-    let scrub = |text: &str| match redactor {
-        Some(r) => r.redact(text),
-        None => text.to_string(),
-    };
-    println!("AFC Swarm Summary");
-    println!("  status:        {:?}", receipt.status);
-    println!("  lead_model:    {}", receipt.lead_model);
-    println!("  worker_model:  {}", receipt.worker_model);
-    println!("  scouts:        {}", receipt.scout_reports.len());
-    println!("  slices:        {}", receipt.slice_outcomes.len());
-    println!(
-        "  total_tokens:  {} (in={} out={})",
-        receipt.total_usage.effective_total(),
-        receipt.total_usage.input_tokens,
-        receipt.total_usage.output_tokens
-    );
-    if let Some(integration) = &receipt.integration_run
-        && let Some(finish) = &integration.finish
-    {
-        println!("  summary:       {}", scrub(&finish.summary));
-        println!("  verification:  {}", scrub(&finish.verification));
-    }
-}
-
-fn format_swarm_quiet_summary(receipt: &SwarmReceipt, redactor: Option<&SecretRedactor>) -> String {
-    let line = |text: &str| -> String {
-        let scrubbed = match redactor {
-            Some(r) => r.redact(text),
-            None => text.to_string(),
-        };
-        scrubbed
-            .replace("\r\n", " ")
-            .replace(['\n', '\r'], " ")
-            .trim()
-            .to_string()
-    };
-    let (summary, verified) = receipt
-        .integration_run
-        .as_ref()
-        .and_then(|r| r.finish.as_ref())
-        .map(|f| (line(&f.summary), line(&f.verification)))
-        .unwrap_or_else(|| (format!("{:?}", receipt.status), "none".to_string()));
-    format!(
-        "summary:  {summary}\nverified: {verified}\nswarm:    scouts={} slices={} tokens={}",
-        receipt.scout_reports.len(),
-        receipt.slice_outcomes.len(),
-        receipt.total_usage.effective_total()
-    )
-}
-
-struct SwarmCliOptions {
-    enabled: bool,
-    worker_provider: Option<ProviderArg>,
-    worker_model: Option<String>,
-    max_workers: usize,
-    scout_paths: Vec<String>,
+struct RunGuardAndBoardOpts {
+    read_only: bool,
+    allow_paths: Vec<String>,
+    worktree: bool,
+    board_path: Option<PathBuf>,
+    agent_name: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -392,8 +449,8 @@ async fn run_live(
     max_output_tokens: Option<u32>,
     timeout_secs: u64,
     max_exec_timeout_secs: u64,
-    max_total_tokens: Option<u64>,
-    swarm_opts: SwarmCliOptions,
+    max_tokens: Option<u64>,
+    guards_and_board: RunGuardAndBoardOpts,
     exec_cmd: Option<String>,
     exec_endpoint: Option<String>,
     exec_teardown_endpoint: Option<String>,
@@ -426,6 +483,20 @@ async fn run_live(
         ));
     }
 
+    let resolved_board = match (guards_and_board.board_path, guards_and_board.agent_name) {
+        (Some(path), Some(name)) => {
+            let clean_name = afc::validate_agent_name(&name).map_err(|e| e.to_string())?;
+            Some((path, clean_name))
+        }
+        (Some(_), None) => {
+            return Err("--board requires --as <NAME> (or AFC_AGENT)".to_string());
+        }
+        (None, Some(_)) => {
+            return Err("--as <NAME> requires --board <PATH> (or AFC_BOARD)".to_string());
+        }
+        (None, None) => None,
+    };
+
     let cred_options = CredentialOptions {
         keychain_service,
         use_keychain: !no_keychain,
@@ -443,7 +514,7 @@ async fn run_live(
     if let Some(token) = &exec_token {
         redactor.register_secret(token.clone());
     }
-    let mut charter = load_charter(charter_path.as_deref(), &model)?;
+    let charter = load_charter(charter_path.as_deref(), &model)?;
     if !charter.permits_model(&model) {
         return Err(format!(
             "model '{model}' is not permitted by charter '{}' revision '{}'",
@@ -451,258 +522,59 @@ async fn run_live(
         ));
     }
 
-    if swarm_opts.enabled {
-        let worker_provider = swarm_opts.worker_provider.unwrap_or(provider);
-        let worker_model = swarm_opts
-            .worker_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .unwrap_or(&model)
-            .to_string();
-        if charter_path.is_none() && !charter.permits_model(&worker_model) {
-            charter.allowed_models.push(worker_model.clone());
-        }
-        if !charter.permits_model(&worker_model) {
-            return Err(format!(
-                "worker model '{worker_model}' is not permitted by charter '{}' revision '{}'",
-                charter.id, charter.revision
-            ));
-        }
-
-        let timeout = Duration::from_secs(timeout_secs);
-        let lead_client = build_provider_client(
-            provider,
-            &model,
-            &api_key,
-            timeout,
-            endpoint.clone(),
-            max_output_tokens,
-            retries,
-            &redactor,
-            json_output || quiet,
-        )?;
-
-        let worker_api_key = if worker_provider == provider {
-            api_key.clone()
-        } else {
-            let wc = resolve_provider_credential(worker_provider.into(), &cred_options)?;
-            redactor.register_secret(wc.secret.clone());
-            wc.secret
-        };
-        let worker_client = build_provider_client(
-            worker_provider,
-            &worker_model,
-            &worker_api_key,
-            timeout,
-            None,
-            max_output_tokens,
-            retries,
-            &redactor,
-            json_output || quiet,
-        )?;
-
-        let approval: Arc<dyn ApprovalGate> = if yes {
-            Arc::new(AlwaysApprove)
-        } else {
-            Arc::new(PromptApprovalGate::stdio().with_redactor(redactor.clone()))
-        };
-        let scout_targets: Vec<ScoutTarget> = swarm_opts
-            .scout_paths
-            .into_iter()
-            .enumerate()
-            .map(|(i, path)| {
-                ScoutTarget::new(
-                    format!("scout-{}", i + 1),
-                    path,
-                    "Inspect files, boundaries, and risks relevant to the task.",
-                )
-            })
-            .collect();
-
-        let control = RunControl::new();
-        let mut swarm_runner = SwarmSpaceRunner::new(
-            &cwd,
-            &model,
-            &worker_model,
-            lead_client,
-            worker_client,
-            approval,
-        )
-        .with_redactor(redactor.clone())
-        .with_max_exec_timeout(Duration::from_secs(max_exec_timeout_secs))
-        .with_scout_targets(scout_targets)
-        .with_max_parallel_workers(swarm_opts.max_workers)
-        .with_slice_max_steps(max_steps)
-        .with_reasoning_effort(effort)
-        .with_control(control.clone());
-
+    let reviewer =
         if let (Some(rev_provider), Some(rev_model)) = (reviewer_provider, reviewer_model) {
-            let rev_model = rev_model.trim().to_string();
-            if rev_model.is_empty() {
-                return Err("--reviewer-model must be non-empty".to_string());
-            }
-            if charter_path.is_none() && !charter.permits_model(&rev_model) {
-                charter.allowed_models.push(rev_model.clone());
-            }
-            if !charter.permits_model(&rev_model) {
-                return Err(format!(
-                    "reviewer model '{rev_model}' is not permitted by charter '{}' revision '{}'",
-                    charter.id, charter.revision
-                ));
-            }
-            let rev_api_key = if rev_provider == provider {
-                api_key.clone()
-            } else {
-                let rc = resolve_provider_credential(rev_provider.into(), &cred_options)?;
-                redactor.register_secret(rc.secret.clone());
-                rc.secret
+            let credential = resolve_provider_credential(rev_provider.into(), &cred_options)?;
+            redactor.register_secret(credential.secret.clone());
+            let rev_provider = match rev_provider {
+                ProviderArg::Anthropic => ReviewerProvider::Anthropic,
+                ProviderArg::Openai => ReviewerProvider::Openai,
+                ProviderArg::Gemini => ReviewerProvider::Gemini,
             };
-            let rev_client = build_provider_client(
-                rev_provider,
-                &rev_model,
-                &rev_api_key,
-                timeout,
-                reviewer_endpoint,
-                max_output_tokens,
-                retries,
-                &redactor,
-                json_output || quiet,
-            )?;
-            swarm_runner = swarm_runner.with_reviewer(rev_model, rev_client);
-        }
-
-        swarm_runner = swarm_runner.with_charter(charter, CharterAuthorityMode::ClientBundled);
-
-        if let Some(tokens) = max_output_tokens {
-            swarm_runner = swarm_runner.with_max_output_tokens(tokens);
-        }
-        if let Some(max_total) = max_total_tokens {
-            swarm_runner = swarm_runner.with_max_total_tokens(max_total);
-        }
-        if let Some(dir) = output_dir {
-            std::fs::create_dir_all(&dir)
-                .map_err(|err| format!("failed to create output dir {}: {err}", dir.display()))?;
-            swarm_runner = swarm_runner
-                .with_store(Arc::new(JsonRunStore::with_redactor(dir, redactor.clone())));
-        }
-
-        let receipt = tokio::select! {
-            res = swarm_runner.run(task) => res,
-            sig = wait_for_termination_signal() => {
-                control.cancel();
-                eprintln!("error: afc swarm cancelled by {sig}");
-                let code = if sig == "SIGTERM" { 143 } else { 130 };
-                std::process::exit(code);
+            let mut config = ModelReviewerConfig::new(rev_provider, rev_model, credential.secret);
+            config.effort = match reviewer_effort {
+                Some(eff) => eff.into_reasoning_effort(),
+                None => effort,
+            };
+            config.timeout = Duration::from_secs(timeout_secs);
+            config.retries = RetryPolicy::new(retries);
+            if let Some(endpoint) = reviewer_endpoint {
+                config.endpoint = endpoint;
             }
-        }
-        .map_err(|err| format!("afc swarm failed: {}", redactor.redact(&err.to_string())))?;
-
-        if json_output {
-            let out = serde_json::to_string_pretty(&receipt)
-                .map_err(|err| format!("failed to serialize swarm receipt: {err}"))?;
-            println!("{}", redactor.redact(&out));
-        } else if quiet {
-            println!("{}", format_swarm_quiet_summary(&receipt, Some(&redactor)));
-        } else {
-            print_swarm_summary(&receipt, Some(&redactor));
-        }
-        return Ok(());
-    }
-
-    let reviewer = if let (Some(provider), Some(model)) = (reviewer_provider, reviewer_model) {
-        let credential = resolve_provider_credential(provider.into(), &cred_options)?;
-        redactor.register_secret(credential.secret.clone());
-        let provider = match provider {
-            ProviderArg::Anthropic => ReviewerProvider::Anthropic,
-            ProviderArg::Openai => ReviewerProvider::Openai,
-            ProviderArg::Gemini => ReviewerProvider::Gemini,
-        };
-        let mut config = ModelReviewerConfig::new(provider, model, credential.secret);
-        config.effort = reviewer_effort.map(Into::into).or(effort);
-        config.timeout = Duration::from_secs(timeout_secs);
-        config.retries = RetryPolicy::new(retries);
-        if let Some(endpoint) = reviewer_endpoint {
-            config.endpoint = endpoint;
-        }
-        let reviewer = ModelCommandReviewer::new(
-            config,
-            charter.clone(),
-            cwd.to_string_lossy(),
-            redactor.clone(),
-        )
-        .map_err(|e| {
-            format!(
-                "invalid reviewer configuration: {}",
-                redactor.redact(&e.to_string())
+            let reviewer = ModelCommandReviewer::new(
+                config,
+                charter.clone(),
+                cwd.to_string_lossy(),
+                redactor.clone(),
             )
-        })?;
-        let reviewer = if json_output || quiet {
-            reviewer
+            .map_err(|e| {
+                format!(
+                    "invalid reviewer configuration: {}",
+                    redactor.redact(&e.to_string())
+                )
+            })?;
+            let reviewer = if json_output || quiet {
+                reviewer
+            } else {
+                reviewer.with_observer(|line| eprintln!("{line}"))
+            };
+            Some(Arc::new(reviewer))
         } else {
-            reviewer.with_observer(|line| eprintln!("{line}"))
+            None
         };
-        Some(Arc::new(reviewer))
-    } else {
-        None
-    };
 
     let timeout = Duration::from_secs(timeout_secs);
-    let model_client: Arc<dyn ModelClient> = match provider {
-        ProviderArg::Anthropic => {
-            let mut cfg = afc::AnthropicConfig::new(&api_key).with_timeout(timeout);
-            if let Some(ep) = endpoint {
-                cfg = cfg.with_endpoint(ep);
-            }
-            if let Some(tokens) = max_output_tokens {
-                cfg = cfg.with_default_max_output_tokens(tokens);
-            }
-            Arc::new(
-                afc::AnthropicMessagesAdapter::new(cfg)
-                    .map_err(|err| format!("invalid Anthropic adapter configuration: {err}"))?,
-            )
-        }
-        ProviderArg::Openai => {
-            let mut cfg = OpenAiConfig::new(&api_key).with_timeout(timeout);
-            if let Some(ep) = endpoint {
-                cfg = cfg.with_endpoint(ep);
-            }
-            if let Some(tokens) = max_output_tokens {
-                cfg = cfg.with_default_max_output_tokens(tokens);
-            }
-            let adapter = OpenAiResponsesAdapter::new(cfg)
-                .map_err(|err| format!("invalid OpenAI adapter configuration: {err}"))?;
-            Arc::new(adapter)
-        }
-        ProviderArg::Gemini => {
-            validate_gemini_model_name(&model)
-                .map_err(|err| format!("invalid Gemini model name: {err}"))?;
-            let mut cfg = GeminiConfig::new(&api_key).with_timeout(timeout);
-            if let Some(ep) = endpoint {
-                cfg = cfg.with_endpoint(ep);
-            }
-            if let Some(tokens) = max_output_tokens {
-                cfg = cfg.with_default_max_output_tokens(tokens);
-            }
-            let adapter = GeminiGenerateContentAdapter::new(cfg)
-                .map_err(|err| format!("invalid Gemini adapter configuration: {err}"))?;
-            // Validate concrete model endpoint up front so invalid URLs fail closed before run start.
-            adapter
-                .endpoint_for_model(&model)
-                .map_err(|err| format!("invalid Gemini endpoint configuration: {err}"))?;
-            Arc::new(adapter)
-        }
-    };
-
-    let model_client: Arc<dyn ModelClient> = if retries > 0 {
-        let mut client = RetryModelClient::new(model_client, RetryPolicy::new(retries));
-        if !json_output && !quiet {
-            client = client.with_observer(redactor.clone(), |line| eprintln!("{line}"));
-        }
-        Arc::new(client)
-    } else {
-        model_client
-    };
+    let model_client = build_provider_client(
+        provider,
+        &model,
+        &api_key,
+        timeout,
+        endpoint,
+        max_output_tokens,
+        retries,
+        &redactor,
+        json_output || quiet,
+    )?;
 
     let approval: Arc<dyn ApprovalGate> = if yes {
         Arc::new(AlwaysApprove)
@@ -725,7 +597,7 @@ async fn run_live(
     };
 
     let max_exec_timeout = Duration::from_secs(max_exec_timeout_secs);
-    let executor: Arc<dyn CommandExecutor> = if let Some(cmd_str) = exec_cmd {
+    let custom_executor: Option<Arc<dyn CommandExecutor>> = if let Some(cmd_str) = exec_cmd {
         let argv = split_shell_words(&cmd_str)
             .map_err(|err| format!("invalid --exec-cmd: {}", redactor.redact(&err.to_string())))?;
         let wrapper = WrapperExecutor::new(
@@ -734,7 +606,7 @@ async fn run_live(
                 .with_redactor(redactor.clone()),
         )
         .map_err(|err| format!("invalid --exec-cmd: {}", redactor.redact(&err.to_string())))?;
-        Arc::new(wrapper)
+        Some(Arc::new(wrapper))
     } else if let Some(ep) = exec_endpoint {
         let mut urls: Vec<&str> = vec![ep.as_str()];
         if let Some(teardown_ep) = &exec_teardown_endpoint {
@@ -761,25 +633,51 @@ async fn run_live(
                 redactor.redact(&err.to_string())
             )
         })?;
-        Arc::new(gateway)
-    } else {
-        Arc::new(ShellExecutor::new(
+        Some(Arc::new(gateway))
+    } else if !guards_and_board.worktree {
+        Some(Arc::new(ShellExecutor::new(
             ShellExecutorConfig::new(&cwd)
                 .with_max_timeout(max_exec_timeout)
                 .with_redactor(redactor.clone()),
-        ))
+        )))
+    } else {
+        None
     };
 
+    let signal_teardown_exec = custom_executor.clone();
     let control = RunControl::new();
     let mut runner = CodeSpaceRunner::new(&cwd, &model, model_client, approval)
-        .with_executor(executor.clone())
         .with_max_exec_timeout(max_exec_timeout)
         .with_charter(charter, CharterAuthorityMode::ClientBundled)
         .with_redactor(redactor.clone())
         .with_event_sink(event_sink)
         .with_max_steps(max_steps)
+        .with_read_only(guards_and_board.read_only)
+        .with_allowed_paths(guards_and_board.allow_paths)
+        .with_worktree(guards_and_board.worktree)
         .with_control(control.clone());
 
+    if let Some(exec) = custom_executor {
+        runner = runner.with_executor(exec);
+    }
+    if let Some((board_path, agent_name)) = resolved_board {
+        let abs_board_path = if board_path.is_absolute() {
+            board_path
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(board_path)
+        };
+        let store = FileBoardStore::with_redactor(&abs_board_path, redactor.clone());
+        let ignored = store.workspace_relative_files(&cwd);
+        runner = runner
+            .with_ignored_guard_paths(ignored)
+            .with_extra_protocol_note(format!(
+                "Board CLI helper (via `exec` if needed): `afc board post|read|claim|release --board '{}' --as '{agent_name}'`.",
+                abs_board_path.display()
+            ))
+            .with_board(Arc::new(store), agent_name);
+    }
     if let Some(reviewer) = reviewer {
         runner = runner.with_reviewer(reviewer);
     }
@@ -789,7 +687,7 @@ async fn run_live(
     if let Some(eff) = effort {
         runner = runner.with_reasoning_effort(eff);
     }
-    if let Some(max_total) = max_total_tokens {
+    if let Some(max_total) = max_tokens {
         runner = runner.with_max_total_tokens(max_total);
     }
     if let Some(store) = &persisted_store {
@@ -800,15 +698,17 @@ async fn run_live(
         res = runner.run(task) => res,
         sig = wait_for_termination_signal() => {
             control.cancel();
-            match teardown_executor(executor.as_ref(), DEFAULT_TEARDOWN_TIMEOUT).await {
-                Ok(()) => eprintln!("error: afc run cancelled by {sig}"),
-                Err(teardown_err) => eprintln!(
-                    "error: afc run cancelled by {sig} (teardown failed: {})",
-                    redactor.redact(&teardown_err.to_string())
-                ),
+            if let Some(exec) = &signal_teardown_exec {
+                match teardown_executor(exec.as_ref(), DEFAULT_TEARDOWN_TIMEOUT).await {
+                    Ok(()) => eprintln!("error: afc run cancelled by {sig}"),
+                    Err(teardown_err) => eprintln!(
+                        "error: afc run cancelled by {sig} (teardown failed: {})",
+                        redactor.redact(&teardown_err.to_string())
+                    ),
+                }
+            } else {
+                eprintln!("error: afc run cancelled by {sig}");
             }
-            // Exit immediately after confirmed teardown so any blocked interactive stdin
-            // reader thread cannot prevent Tokio runtime shutdown on SIGINT/SIGTERM.
             let code = if sig == "SIGTERM" { 143 } else { 130 };
             std::process::exit(code);
         }
@@ -830,6 +730,233 @@ async fn run_live(
         );
     }
 
+    Ok(())
+}
+
+fn build_env_secret_redactor() -> SecretRedactor {
+    let mut redactor = SecretRedactor::new();
+    if let Ok(varlock_env) = std::env::var("__VARLOCK_ENV") {
+        redactor.register_varlock_env(&varlock_env);
+    }
+    for var in [
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "AFC_EXEC_TOKEN",
+    ] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                redactor.register_secret(trimmed.to_string());
+            }
+        }
+    }
+    redactor
+}
+
+fn resolve_board_path(flag: Option<PathBuf>) -> Result<PathBuf, String> {
+    if let Some(p) = flag {
+        if p.as_os_str().is_empty() {
+            return Err("--board path must not be empty".to_string());
+        }
+        return Ok(p);
+    }
+    let env_val = std::env::var("AFC_BOARD")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "no board path specified: pass --board <PATH> or set AFC_BOARD".to_string()
+        })?;
+    Ok(PathBuf::from(env_val))
+}
+
+fn resolve_board_agent(flag: Option<String>) -> Result<String, String> {
+    let raw = flag
+        .or_else(|| std::env::var("AFC_AGENT").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "no agent handle specified: pass --as <NAME> or set AFC_AGENT".to_string()
+        })?;
+    afc::validate_agent_name(&raw).map_err(|e| e.to_string())
+}
+
+fn format_board_post_line(post: &BoardPost) -> String {
+    let mentions = if post.mentions.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " to={}",
+            post.mentions
+                .iter()
+                .map(|m| format!("@{m}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    };
+    let paths = if post.paths.is_empty() {
+        String::new()
+    } else {
+        format!(" paths=[{}]", post.paths.join(","))
+    };
+    let body = post
+        .body
+        .replace("\r\n", " ")
+        .replace(['\n', '\r'], " ")
+        .trim()
+        .to_string();
+    format!(
+        "#{} [{}] @{}{}{}: {}",
+        post.seq, post.kind, post.author, mentions, paths, body
+    )
+}
+
+async fn run_board(action: BoardCommands) -> Result<(), String> {
+    let redactor = build_env_secret_redactor();
+    match action {
+        BoardCommands::Post {
+            board,
+            agent_name,
+            kind,
+            mentions,
+            paths,
+            json,
+            quiet,
+            message,
+        } => {
+            let board_path = resolve_board_path(board)?;
+            let author = resolve_board_agent(agent_name)?;
+            let parsed_kind = PostKind::from_str(&kind).map_err(|e| e.to_string())?;
+            let store = FileBoardStore::with_redactor(board_path, redactor.clone());
+            let post = store
+                .post(
+                    NewBoardPost::note(author, message)
+                        .with_kind(parsed_kind)
+                        .with_mentions(mentions)
+                        .with_paths(paths),
+                )
+                .await
+                .map_err(|e| redactor.redact(&e.to_string()))?;
+            if json {
+                let out = serde_json::to_string_pretty(&post)
+                    .map_err(|e| format!("failed to serialize board post: {e}"))?;
+                println!("{}", redactor.redact(&out));
+            } else if quiet {
+                println!("seq: {}", post.seq);
+            } else {
+                println!("{}", format_board_post_line(&post));
+            }
+            Ok(())
+        }
+        BoardCommands::Read {
+            board,
+            since,
+            for_agent,
+            limit,
+            json,
+            quiet,
+        } => {
+            let board_path = resolve_board_path(board)?;
+            let store = FileBoardStore::with_redactor(board_path, redactor.clone());
+            let mut posts = store
+                .read_since(since, limit)
+                .await
+                .map_err(|e| redactor.redact(&e.to_string()))?;
+            if let Some(target) = for_agent {
+                let clean_target = afc::validate_agent_name(&target).map_err(|e| e.to_string())?;
+                posts.retain(|p| p.is_relevant_to(&clean_target));
+            }
+            if json {
+                let out = serde_json::to_string_pretty(&posts)
+                    .map_err(|e| format!("failed to serialize board posts: {e}"))?;
+                println!("{}", redactor.redact(&out));
+            } else {
+                if posts.is_empty() && !quiet {
+                    println!("(no board messages)");
+                }
+                for post in &posts {
+                    println!("{}", format_board_post_line(post));
+                }
+            }
+            Ok(())
+        }
+        BoardCommands::Claim {
+            board,
+            agent_name,
+            json,
+            quiet,
+            paths,
+        } => {
+            let board_path = resolve_board_path(board)?;
+            let owner = resolve_board_agent(agent_name)?;
+            let store = FileBoardStore::with_redactor(board_path, redactor.clone());
+            let claims = store
+                .claim_paths(&owner, &paths)
+                .await
+                .map_err(|e| redactor.redact(&e.to_string()))?;
+            print_claims(&claims, json, quiet, &redactor)
+        }
+        BoardCommands::Release {
+            board,
+            agent_name,
+            json,
+            quiet,
+            paths,
+        } => {
+            let board_path = resolve_board_path(board)?;
+            let owner = resolve_board_agent(agent_name)?;
+            let store = FileBoardStore::with_redactor(board_path, redactor.clone());
+            let released = store
+                .release_claims(&owner, &paths)
+                .await
+                .map_err(|e| redactor.redact(&e.to_string()))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({ "owner": owner, "released": released })
+                );
+            } else if quiet {
+                println!("released: {released}");
+            } else {
+                println!("Released {released} claim(s) for @{owner}");
+            }
+            Ok(())
+        }
+        BoardCommands::Claims { board, json, quiet } => {
+            let board_path = resolve_board_path(board)?;
+            let store = FileBoardStore::with_redactor(board_path, redactor.clone());
+            let claims = store
+                .active_claims()
+                .await
+                .map_err(|e| redactor.redact(&e.to_string()))?;
+            print_claims(&claims, json, quiet, &redactor)
+        }
+    }
+}
+
+fn print_claims(
+    claims: &[PathClaim],
+    json: bool,
+    quiet: bool,
+    redactor: &SecretRedactor,
+) -> Result<(), String> {
+    if json {
+        let out = serde_json::to_string_pretty(claims)
+            .map_err(|e| format!("failed to serialize claims: {e}"))?;
+        println!("{}", redactor.redact(&out));
+    } else {
+        if claims.is_empty() && !quiet {
+            println!("(no active path claims)");
+        }
+        for claim in claims {
+            println!(
+                "@{} -> {} (seq #{})",
+                claim.owner, claim.pattern, claim.claimed_at_seq
+            );
+        }
+    }
     Ok(())
 }
 
@@ -899,15 +1026,12 @@ async fn run_demo(
         tempfile::tempdir().map_err(|err| format!("failed to create temp workspace: {err}"))?;
     let ws_path = temp_workspace.path();
 
-    // Seed an ancestor AGENTS.md so the 3-channel prompt loads project instructions.
     std::fs::write(
         ws_path.join("AGENTS.md"),
         "# Demo Workspace Instructions\nVerify every created file before finishing.\n",
     )
     .map_err(|err| format!("failed to seed AGENTS.md: {err}"))?;
 
-    // Register a synthetic secret value for active-secret redaction proof and place it
-    // in a temporary fixture file so the command never embeds the raw secret in its text.
     let fake_secret = "demo_secret_token_9f8e7d6c5b4a3210";
     std::fs::write(ws_path.join(".demo-fixture-secret"), fake_secret)
         .map_err(|err| format!("failed to seed synthetic secret fixture: {err}"))?;
@@ -958,7 +1082,6 @@ async fn run_demo(
         .await
         .map_err(|err| format!("demo run failed: {err}"))?;
 
-    // Verify secret never leaked into persisted state or observations.
     let serialized = serde_json::to_string(&state).unwrap_or_default();
     if serialized.contains(fake_secret) {
         return Err("redaction invariant violated: synthetic secret appeared in RunState".into());
@@ -1000,7 +1123,6 @@ async fn run_inspect(run_file: PathBuf, json_output: bool, quiet: bool) -> Resul
 }
 
 fn format_quiet_summary(state: &RunState, redactor: Option<&SecretRedactor>) -> String {
-    // Redact first, then collapse CRLF/LF/CR line breaks to single spaces so each field stays on one line.
     let line = |text: &str| -> String {
         let scrubbed = match redactor {
             Some(r) => r.redact(text),
@@ -1049,43 +1171,156 @@ fn print_quiet_summary(state: &RunState, redactor: Option<&SecretRedactor>) {
 
 const VALID_PROVIDERS: &str = "openai, gemini, anthropic";
 
-fn resolve_provider_model(
-    provider: Option<ProviderArg>,
-    model: Option<String>,
+fn parse_provider_name(raw: &str) -> Option<ProviderArg> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "openai" => Some(ProviderArg::Openai),
+        "gemini" => Some(ProviderArg::Gemini),
+        "anthropic" => Some(ProviderArg::Anthropic),
+        _ => None,
+    }
+}
+
+fn infer_provider_from_model(model: &str) -> Option<ProviderArg> {
+    let lower = model.to_ascii_lowercase();
+    if lower.starts_with("gemini-") {
+        Some(ProviderArg::Gemini)
+    } else if lower.starts_with("claude-") {
+        Some(ProviderArg::Anthropic)
+    } else if lower.starts_with("gpt-")
+        || lower == "o1"
+        || lower.starts_with("o1-")
+        || lower == "o3"
+        || lower.starts_with("o3-")
+        || lower == "o4"
+        || lower.starts_with("o4-")
+    {
+        Some(ProviderArg::Openai)
+    } else {
+        None
+    }
+}
+
+fn split_effort_suffix(model: &str) -> (&str, Option<Option<ReasoningEffort>>) {
+    let lower = model.to_ascii_lowercase();
+    for (suffix, eff) in [
+        ("-low", Some(ReasoningEffort::Low)),
+        ("-medium", Some(ReasoningEffort::Medium)),
+        ("-high", Some(ReasoningEffort::High)),
+        ("-none", None),
+    ] {
+        if lower.ends_with(suffix) && model.len() > suffix.len() {
+            let base = &model[..model.len() - suffix.len()];
+            if !base.trim().is_empty() {
+                return (base, Some(eff));
+            }
+        }
+    }
+    (model, None)
+}
+
+/// Resolves `(ProviderArg, wire_model, Option<ReasoningEffort>)` fail-closed from `agy`-style
+/// `-m <[provider/]model[-low|-medium|-high|-none]>` plus optional explicit overrides.
+fn resolve_model_spec(
+    cli_provider: Option<ProviderArg>,
+    cli_model: Option<String>,
+    cli_effort: Option<EffortArg>,
+    cli_no_effort: bool,
     env_provider: Option<String>,
     env_model: Option<String>,
-) -> Result<(ProviderArg, String), String> {
-    let provider = match provider {
-        Some(p) => p,
+) -> Result<(ProviderArg, String, Option<ReasoningEffort>), String> {
+    // 1. Validate raw --model / AFC_MODEL input.
+    let (raw_model, model_from_cli) = match cli_model {
+        Some(m) => {
+            let trimmed = m.trim().to_string();
+            if trimmed.is_empty() {
+                return Err("--model must be a non-empty model identifier".to_string());
+            }
+            (trimmed, true)
+        }
         None => {
-            let raw = env_provider.ok_or_else(|| {
-                format!(
-                    "no provider specified: pass --provider or set AFC_PROVIDER (valid: {VALID_PROVIDERS})"
-                )
-            })?;
-            match raw.trim().to_ascii_lowercase().as_str() {
-                "openai" => ProviderArg::Openai,
-                "gemini" => ProviderArg::Gemini,
-                "anthropic" => ProviderArg::Anthropic,
-                _ => {
+            let env_trimmed = env_model.map(|m| m.trim().to_string()).unwrap_or_default();
+            if env_trimmed.is_empty() {
+                if cli_provider.is_none() && env_provider.is_none() {
                     return Err(format!(
-                        "invalid AFC_PROVIDER value: valid providers are {VALID_PROVIDERS}"
+                        "no model specified: pass -m/--model <[provider/]model[-effort]> or set AFC_MODEL / AFC_PROVIDER (valid providers: {VALID_PROVIDERS})"
                     ));
                 }
+                return Err("no model specified: pass -m/--model or set AFC_MODEL".to_string());
             }
+            (env_trimmed, false)
         }
     };
-    let model = match model {
-        Some(m) => m,
-        None => {
-            let raw = env_model.map(|m| m.trim().to_string()).unwrap_or_default();
-            if raw.is_empty() {
-                return Err("no model specified: pass --model or set AFC_MODEL".to_string());
+
+    // 2. Extract optional `<provider>/` prefix when `<provider>` is one of openai|gemini|anthropic.
+    let (prefix_provider, after_prefix) = match raw_model.split_once('/') {
+        Some((maybe_prov, rest)) => match parse_provider_name(maybe_prov) {
+            Some(p) => {
+                let rest = rest.trim();
+                if rest.is_empty() {
+                    return Err("--model must be a non-empty model identifier".to_string());
+                }
+                (Some(p), rest)
             }
-            raw
-        }
+            None => (None, raw_model.as_str()),
+        },
+        None => (None, raw_model.as_str()),
     };
-    Ok((provider, model))
+
+    // 3. Resolve effort: explicit `--effort` / `--no-effort` keeps the model name literal
+    //    (acting as an escape hatch for any wire model ending in `-high` etc.).
+    let (wire_model, effort) = if cli_no_effort {
+        (after_prefix.to_string(), None)
+    } else if let Some(explicit_eff) = cli_effort {
+        (
+            after_prefix.to_string(),
+            explicit_eff.into_reasoning_effort(),
+        )
+    } else {
+        let (base, parsed_eff) = split_effort_suffix(after_prefix);
+        (
+            base.to_string(),
+            parsed_eff.unwrap_or(Some(ReasoningEffort::Medium)),
+        )
+    };
+
+    // 4. Resolve provider fail-closed (CLI flags & CLI `provider/` prefix override AFC_PROVIDER).
+    if let (Some(flag_p), Some(pref_p)) = (cli_provider, prefix_provider)
+        && flag_p != pref_p
+    {
+        return Err(
+            "conflicting provider: --provider flag disagrees with '<provider>/' prefix in --model"
+                .to_string(),
+        );
+    }
+
+    let provider = if let Some(flag_p) = cli_provider {
+        flag_p
+    } else if let Some(pref_p) = prefix_provider {
+        if !model_from_cli && let Some(raw_env_p) = &env_provider {
+            let env_p = parse_provider_name(raw_env_p).ok_or_else(|| {
+                format!("invalid AFC_PROVIDER value: valid providers are {VALID_PROVIDERS}")
+            })?;
+            if env_p != pref_p {
+                return Err(
+                    "conflicting provider: AFC_PROVIDER disagrees with '<provider>/' prefix in AFC_MODEL"
+                        .to_string(),
+                );
+            }
+        }
+        pref_p
+    } else if let Some(raw_env_p) = env_provider {
+        parse_provider_name(&raw_env_p).ok_or_else(|| {
+            format!("invalid AFC_PROVIDER value: valid providers are {VALID_PROVIDERS}")
+        })?
+    } else if let Some(inferred) = infer_provider_from_model(&wire_model) {
+        inferred
+    } else {
+        return Err(format!(
+            "cannot infer provider for model '{wire_model}': pass -m <provider>/{wire_model} or set AFC_PROVIDER (valid providers: {VALID_PROVIDERS})"
+        ));
+    };
+
+    Ok((provider, wire_model, effort))
 }
 
 fn print_run_summary(
@@ -1133,7 +1368,6 @@ fn print_run_summary(
         println!("  snapshot:         {}", path.display());
     }
 
-    // Show redacted tool observations if present.
     for item in &state.items {
         if let TurnItem::ToolResult { call_id, output } = item
             && let Some(obs_text) = output.get("output").and_then(|v| v.as_str())
@@ -1201,42 +1435,44 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Commands::Run {
-            provider,
             model,
             effort,
+            cwd,
+            yes,
+            quiet,
+            json,
+            output_dir,
+            read_only,
+            allow_paths,
+            worktree,
+            board,
+            agent_name,
+            exec_cmd,
+            max_steps,
+            max_tokens,
+            charter,
+            provider,
             no_effort,
             reviewer_provider,
             reviewer_model,
             reviewer_effort,
             reviewer_endpoint,
-            cwd,
-            max_steps,
             max_output_tokens,
             timeout_secs,
             max_exec_timeout_secs,
-            max_total_tokens,
-            swarm,
-            worker_provider,
-            worker_model,
-            max_workers,
-            scout_paths,
-            exec_cmd,
             exec_endpoint,
             exec_teardown_endpoint,
             retries,
             endpoint,
-            charter,
-            output_dir,
             keychain_service,
             no_keychain,
-            yes,
-            json,
-            quiet,
             task,
         } => {
-            let (provider, model) = match resolve_provider_model(
+            let (provider, wire_model, resolved_effort) = match resolve_model_spec(
                 provider,
                 model,
+                effort,
+                no_effort,
                 std::env::var("AFC_PROVIDER").ok(),
                 std::env::var("AFC_MODEL").ok(),
             ) {
@@ -1246,23 +1482,41 @@ async fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let resolved_effort = if no_effort { None } else { Some(effort.into()) };
+            let board_path = board.or_else(|| {
+                std::env::var("AFC_BOARD")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            });
+            let agent_name = agent_name.or_else(|| {
+                std::env::var("AFC_AGENT")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+            let endpoint = endpoint.or_else(|| {
+                std::env::var("AFC_ENDPOINT")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
             run_live(
                 provider,
-                model,
+                wire_model,
                 resolved_effort,
                 cwd,
                 max_steps,
                 max_output_tokens,
                 timeout_secs,
                 max_exec_timeout_secs,
-                max_total_tokens,
-                SwarmCliOptions {
-                    enabled: swarm,
-                    worker_provider,
-                    worker_model,
-                    max_workers: usize::from(max_workers),
-                    scout_paths,
+                max_tokens,
+                RunGuardAndBoardOpts {
+                    read_only,
+                    allow_paths,
+                    worktree,
+                    board_path,
+                    agent_name,
                 },
                 exec_cmd,
                 exec_endpoint,
@@ -1284,6 +1538,7 @@ async fn main() -> ExitCode {
             )
             .await
         }
+        Commands::Board { action } => run_board(action).await,
         Commands::Demo {
             output_dir,
             json,
@@ -1311,15 +1566,135 @@ mod tests {
     use afc::{FinishPayload, PromptChannels, RunStatus};
 
     #[test]
+    fn resolve_model_spec_parses_agy_style_slugs_and_fails_closed() {
+        // Bare provider-prefixed model defaults to Medium effort.
+        let (p, m, e) = resolve_model_spec(
+            None,
+            Some("gemini-4-carbon".into()),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(p, ProviderArg::Gemini);
+        assert_eq!(m, "gemini-4-carbon");
+        assert_eq!(e, Some(ReasoningEffort::Medium));
+
+        // `-high`, `-low`, `-medium`, `-none` suffixes extract effort cleanly.
+        let (p, m, e) = resolve_model_spec(
+            None,
+            Some("gemini-4-carbon-high".into()),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(p, ProviderArg::Gemini);
+        assert_eq!(m, "gemini-4-carbon");
+        assert_eq!(e, Some(ReasoningEffort::High));
+
+        let (p, m, e) = resolve_model_spec(
+            None,
+            Some("gemini-4-hydrogen-low".into()),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(p, ProviderArg::Gemini);
+        assert_eq!(m, "gemini-4-hydrogen");
+        assert_eq!(e, Some(ReasoningEffort::Low));
+
+        let (p, m, e) = resolve_model_spec(
+            None,
+            Some("claude-sonnet-5-5-none".into()),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(p, ProviderArg::Anthropic);
+        assert_eq!(m, "claude-sonnet-5-5");
+        assert_eq!(e, None);
+
+        let (p, m, e) = resolve_model_spec(
+            None,
+            Some("gpt-6-astra-high".into()),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(p, ProviderArg::Openai);
+        assert_eq!(m, "gpt-6-astra");
+        assert_eq!(e, Some(ReasoningEffort::High));
+
+        // Explicit `provider/model[-effort]` works for custom gateway model IDs.
+        let (p, m, e) = resolve_model_spec(
+            None,
+            Some("openai/custom-router-v2-high".into()),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(p, ProviderArg::Openai);
+        assert_eq!(m, "custom-router-v2");
+        assert_eq!(e, Some(ReasoningEffort::High));
+
+        // Explicit `--effort` acts as lossless escape hatch for literal model names ending in `-high`.
+        let (p, m, e) = resolve_model_spec(
+            Some(ProviderArg::Openai),
+            Some("literal-model-high".into()),
+            Some(EffortArg::Low),
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(p, ProviderArg::Openai);
+        assert_eq!(m, "literal-model-high");
+        assert_eq!(e, Some(ReasoningEffort::Low));
+
+        // Unknown bare model without provider fails closed (never guesses!).
+        let err = resolve_model_spec(
+            None,
+            Some("custom-bare-model".into()),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("cannot infer provider"), "{err}");
+
+        // Conflicting --provider and provider/ prefix fails closed.
+        let err = resolve_model_spec(
+            Some(ProviderArg::Gemini),
+            Some("openai/gpt-6-astra".into()),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("conflicting provider"), "{err}");
+    }
+
+    #[test]
     fn max_exec_timeout_cli_bounds() {
         for (value, expected) in [("0", None), ("1", Some(1)), ("300", Some(300))] {
             let parsed = Cli::try_parse_from([
                 "afc",
                 "run",
-                "--provider",
-                "openai",
-                "--model",
-                "test",
+                "-m",
+                "gpt-6-astra",
                 "--max-exec-timeout-secs",
                 value,
                 "task",
@@ -1331,20 +1706,12 @@ mod tests {
                 ),
             }
         }
-        let parsed = Cli::try_parse_from([
-            "afc",
-            "run",
-            "--provider",
-            "openai",
-            "--model",
-            "test",
-            "task",
-        ])
-        .unwrap();
+        let parsed = Cli::try_parse_from(["afc", "run", "-m", "gpt-6-astra", "task"]).unwrap();
         assert!(matches!(
             parsed.command,
             Commands::Run {
                 max_exec_timeout_secs: 1800,
+                retries: 2,
                 ..
             }
         ));
@@ -1385,171 +1752,76 @@ mod tests {
     }
 
     #[test]
-    fn exec_delegation_cli_flags_and_conflicts() {
-        let with_cmd = Cli::try_parse_from([
+    fn exec_delegation_and_guard_cli_conflicts() {
+        let with_guards = Cli::try_parse_from([
             "afc",
             "run",
-            "--provider",
-            "openai",
-            "--model",
-            "test",
-            "--exec-cmd",
-            "docker exec -i devbox /bin/bash -c",
+            "-m",
+            "gemini-4-hydrogen-low",
+            "--worktree",
+            "--allow-path",
+            "crates/afc-core/**",
+            "--board",
+            ".afc/board.jsonl",
+            "--as",
+            "worker-1",
+            "--max-tokens",
+            "100000",
+            "-yq",
             "task",
         ])
         .unwrap();
         assert!(matches!(
-            with_cmd.command,
+            with_guards.command,
             Commands::Run {
-                exec_cmd: Some(_),
-                exec_endpoint: None,
-                exec_teardown_endpoint: None,
+                worktree: true,
+                yes: true,
+                quiet: true,
+                max_tokens: Some(100000),
                 ..
             }
         ));
 
-        let with_ep = Cli::try_parse_from([
-            "afc",
-            "run",
-            "--provider",
-            "openai",
-            "--model",
-            "test",
-            "--exec-endpoint",
-            "https://exec.example.test/v1/exec",
-            "--exec-teardown-endpoint",
-            "https://exec.example.test/v1/teardown",
-            "task",
-        ])
-        .unwrap();
-        assert!(matches!(
-            with_ep.command,
-            Commands::Run {
-                exec_cmd: None,
-                exec_endpoint: Some(_),
-                exec_teardown_endpoint: Some(_),
-                ..
-            }
-        ));
-
-        // --exec-cmd and --exec-endpoint conflict.
+        // --read-only conflicts with --allow-path.
         assert!(
             Cli::try_parse_from([
                 "afc",
                 "run",
-                "--provider",
-                "openai",
-                "--model",
-                "test",
-                "--exec-cmd",
-                "docker exec -i devbox /bin/bash -c",
-                "--exec-endpoint",
-                "http://127.0.0.1:9000/exec",
+                "-m",
+                "gemini-4-hydrogen",
+                "--read-only",
+                "--allow-path",
+                "src/**",
                 "task",
             ])
             .is_err()
         );
 
-        // --exec-teardown-endpoint requires --exec-endpoint.
+        // --worktree conflicts with --exec-cmd and --exec-endpoint.
         assert!(
             Cli::try_parse_from([
                 "afc",
                 "run",
-                "--provider",
-                "openai",
-                "--model",
-                "test",
-                "--exec-teardown-endpoint",
-                "http://127.0.0.1:9000/teardown",
-                "task",
-            ])
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn swarm_cli_flags_and_conflicts() {
-        // --max-total-tokens works on single-agent runs without --swarm.
-        let single = Cli::try_parse_from([
-            "afc",
-            "run",
-            "--provider",
-            "gemini",
-            "--model",
-            "gemini-4-neon",
-            "--max-total-tokens",
-            "50000",
-            "task",
-        ])
-        .unwrap();
-        assert!(matches!(
-            single.command,
-            Commands::Run {
-                swarm: false,
-                max_total_tokens: Some(50000),
-                ..
-            }
-        ));
-
-        // --swarm accepts trimmed high-signal flags.
-        let sw = Cli::try_parse_from([
-            "afc",
-            "run",
-            "--provider",
-            "gemini",
-            "--model",
-            "gemini-4-neon",
-            "--swarm",
-            "--worker-model",
-            "gemini-4-hydrogen",
-            "--max-workers",
-            "3",
-            "--scout-path",
-            "crates/a",
-            "--scout-path",
-            "crates/b",
-            "--max-total-tokens",
-            "250000",
-            "task",
-        ])
-        .unwrap();
-        assert!(matches!(
-            sw.command,
-            Commands::Run {
-                swarm: true,
-                max_workers: 3,
-                max_total_tokens: Some(250000),
-                ..
-            }
-        ));
-
-        // --swarm conflicts fail-closed with --exec-cmd and --exec-endpoint.
-        assert!(
-            Cli::try_parse_from([
-                "afc",
-                "run",
-                "--provider",
-                "gemini",
-                "--model",
-                "gemini-4-neon",
-                "--swarm",
+                "-m",
+                "gemini-4-hydrogen",
+                "--worktree",
                 "--exec-cmd",
                 "docker exec -i devbox /bin/bash -c",
                 "task",
             ])
             .is_err()
         );
+
+        // --read-only and --allow-path conflict fail-closed with remote --exec-endpoint.
         assert!(
             Cli::try_parse_from([
                 "afc",
                 "run",
-                "--provider",
-                "gemini",
-                "--model",
-                "gemini-4-neon",
-                "--swarm",
+                "-m",
+                "gemini-4-hydrogen",
+                "--read-only",
                 "--exec-endpoint",
-                "http://127.0.0.1:9000/exec",
+                "https://exec.example.test/v1/exec",
                 "task",
             ])
             .is_err()
