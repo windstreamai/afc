@@ -10,13 +10,14 @@ Harden a CLI, library, or agent harness by turning real observed faults into iso
 | `v0.3.1` | Verbose stdout cluttered delegation | `claude-sonnet-5-5` shipped `-q` + env fallbacks; `gpt-6.1-sol` review caught redaction bug before merge (PR #18) |
 | `v0.4.0` | Long-horizon benchmark exposed 4 runtime faults | `gpt-6-astra` fixed all 4 in 18 steps; flipped a 4.8h task from failure to pass (PR #22) |
 | `v0.4.1+` | Chemistry matrix caught Anthropic `end_turn` decode error | Added `end_turn` decoding + bounded nudge; flipped `claude-sonnet-5-5` R1 from crash to 2/2 P1 recall in 7.1s (PR #37) |
+| `v0.4.x` | Upfront waterfall omniscience & final-step `exec` exhaustion | Shipped `--read-only`/`--allow-path`/`--worktree` guards, `afc board` mid-flight updates, `FinishOnly` narrowing, and `-m` model slugs (PR #46) |
 
 ## Reference: `afc` Pattern
 
 ```bash
 git worktree add -b feat/<slug> ../wt-<slug> origin/main
-afc run --provider openai --model gpt-6-astra --effort medium --retries 2 -C ../wt-<slug> --yes -q "<SCOPED_FAULT_SPEC>"
-afc run --provider anthropic --model claude-sonnet-5-5 --effort medium --retries 2 -C ../wt-<slug> --yes "Read-only P0/P1 review of git diff origin/main...HEAD"
+afc run -m gpt-6-astra -C ../wt-<slug> -yq "<SCOPED_FAULT_SPEC>"
+afc run -m claude-sonnet-5-5 --read-only -C ../wt-<slug> -y "P0/P1 review of git diff origin/main...HEAD"
 ```
 
 ## Tell your agent

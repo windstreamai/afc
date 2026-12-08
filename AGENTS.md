@@ -6,10 +6,10 @@ Repository conventions and engineering guardrails for `afc` (Apache-2.0).
 
 - **`crates/afc-core`** and **`crates/afc-charter`** are independent leaf crates:
   - Neither crate may depend on the other or on `crates/afc-adapters`.
-  - Keep `afc-core` provider-neutral (no vendor wire schema types in core IR).
+  - Keep `afc-core` provider-neutral (no vendor wire schema types in core IR, `guards`, or `board`).
   - Keep `afc-charter` reusable in both client-side and server-side deployments.
-- **`crates/afc-adapters`** bridges `afc-core` and `afc-charter` to concrete wire formats (`OpenAiResponsesAdapter`), generic HTTP gateways (`GatewayAdapter`), server handlers (`TurnHandler`), and offline test doubles (`FixtureAdapter`).
-- **`crates/afc`** is the public facade crate and minimal reference CLI (`demo`, `inspect`).
+- **`crates/afc-adapters`** bridges `afc-core` and `afc-charter` to concrete wire formats (`OpenAiResponsesAdapter`, `GeminiGenerateContentAdapter`, `AnthropicMessagesAdapter`), generic HTTP gateways (`GatewayAdapter`, `ExecGateway`), server handlers (`TurnHandler`), and offline test doubles (`FixtureAdapter`).
+- **`crates/afc`** is the public facade crate (`CodeSpaceRunner`) and minimal reference CLI (`run`, `board`, `demo`, `inspect`).
 - **`examples/charter-deployment`** demonstrates external charter deployment with neutral fictional data.
 
 ## Critical Invariants (Do Not Break)
@@ -19,7 +19,7 @@ Repository conventions and engineering guardrails for `afc` (Apache-2.0).
 3. **3-channel prompt separation**: Keep `charter`, `protocol`, and `project_context` (`AGENTS.md`) separate across IR, composer, gateway client, and `TurnHandler`. Never duplicate charters or silently demote `system` to `user`.
 4. **Charter provenance & advisory review**: `CharterReceipt.sha256` MUST hash the canonical resolved charter text paired with `(id, revision)`. `CommandReviewer` is strictly advisory and MUST NOT grant execution authority.
 5. **Fail-closed `ReasoningEffort` & model confirmation**: Unsupported `ReasoningEffort` MUST return `AfcError::UnsupportedReasoningEffort`; model mismatches MUST fail closed (never silently substitute).
-6. **Usage before terminal validation**: `TurnHandler` MUST record `TokenUsage` before validating terminal `stop_reason` / response structure so truncated or invalid outputs remain accounted for.
+6. **Usage before terminal validation**: `run_code_agent` (`TurnReceipt` / `TokenBudget`) and `TurnHandler` MUST record `TokenUsage` before validating terminal `stop_reason` / response structure so truncated or invalid outputs remain accounted for.
 7. **Bounded `AGENTS.md` loading**: Walk only exact ancestor `AGENTS.md` paths (root -> `cwd`) plus an optional explicit path, capped at 64 KiB total; never recursively scan sibling directories or worktrees.
 
 ## Offline Validation Commands

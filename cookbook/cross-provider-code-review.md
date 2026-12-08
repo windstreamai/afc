@@ -9,8 +9,8 @@ Point a **different provider** at `git diff origin/main...HEAD` via `afc` for a 
 ## Reference: `afc` Pattern
 
 ```bash
-afc run --provider anthropic --model claude-sonnet-5-5 --effort medium --retries 2 --yes \
-  "Review git diff origin/main...HEAD against AGENTS.md. Do not modify files. Report P0/P1/P2 findings with file:line references and VERDICT: APPROVE or REQUEST_CHANGES in finish."
+afc run -m claude-sonnet-5-5 --read-only -y \
+  "Review git diff origin/main...HEAD against AGENTS.md. Report P0/P1/P2 findings with file:line references and VERDICT: APPROVE or REQUEST_CHANGES in finish."
 ```
 
 ## Tell your agent
@@ -27,8 +27,8 @@ helpful—and report P0/P1/P2 findings for us to triage before merging.
 
 - **Guard against bloat:** *"Restrict blocking findings to P0/P1 defects per `AGENTS.md` (see [Anti-Scope-Creep Review Loops](anti-scope-creep-review.md))."*
 - **Get a second opinion:** *"Run a parallel review with `gemini-4-neon` as well and compare findings."*
-- **Interactive approval:** *"Skip `--yes` so I can approve each shell command interactively."*
-- **Verify clean tree:** *"Confirm `git status --short` is untouched after the review."*
+- **Interactive approval:** *"Skip `-y` so I can approve each shell command interactively."*
+- **Enforced clean tree:** *"Keep `--read-only` enabled so any stray file write rolls back automatically."*
 
 ---
 

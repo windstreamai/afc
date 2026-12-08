@@ -24,7 +24,7 @@ PRIMARY_DSN=exec('op read "op://dev/db/dsn"')
 
 ```bash
 varlock load --agent --format json-full
-varlock run -- afc run --no-keychain --provider openai --model gpt-6-astra --effort medium -C . --yes -q "Run tests and fix regressions"
+varlock run -- afc run --no-keychain -m gpt-6-astra -C . -yq "Run tests and fix regressions"
 ```
 
 ## Tell your agent

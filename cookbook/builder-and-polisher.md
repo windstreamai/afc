@@ -15,9 +15,9 @@ Separate greenfield construction from craft: let a strong builder (`gpt-6-astra`
 ## Reference: `afc` Pattern
 
 ```bash
-afc run --provider openai --model gpt-6-astra --effort medium --yes -q "Build tested v1 end to end: <SPEC>"
+afc run -m gpt-6-astra -yq "Build tested v1 end to end: <SPEC>"
 git add -A && git commit -m "chore: v1 baseline"
-afc run --provider gemini --model gemini-4-neon --effort medium --yes -q "Polish slow paths, UI, and copy without dropping features; keep all tests green"
+afc run -m gemini-4-neon -yq "Polish slow paths, UI, and copy without dropping features; keep all tests green"
 ```
 
 ## Tell your agent

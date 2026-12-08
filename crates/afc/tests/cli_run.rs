@@ -1315,3 +1315,198 @@ fn cli_board_subcommand_post_claim_read_release_and_redaction_offline() {
         .unwrap();
     assert!(claim_w2_after.status.success());
 }
+
+#[test]
+fn cli_run_read_only_allow_path_worktree_and_board_end_to_end_offline() {
+    // 1. `afc run --read-only` rolls back mutated files and exits non-zero with ReadOnlyViolation.
+    let ws_ro = tempfile::tempdir().unwrap();
+    std::fs::write(ws_ro.path().join("README.md"), "clean\n").unwrap();
+
+    let ro_exec_turn = serde_json::json!({
+        "id": "resp_ro_1",
+        "model": "gpt-6-astra",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "ro_call_1",
+            "name": "exec",
+            "arguments": "{\"command\":\"printf 'dirty\\n' > README.md\"}"
+        }],
+        "usage": { "input_tokens": 10, "output_tokens": 5 }
+    })
+    .to_string();
+    let (ro_base, _, ro_handle) = spawn_local_http_server(vec![("200 OK".into(), ro_exec_turn)]);
+
+    let ro_out = afc_bin()
+        .env("OPENAI_API_KEY", "sk-stub-ro-key")
+        .args([
+            "run",
+            "--no-keychain",
+            "-m",
+            "gpt-6-astra",
+            "--read-only",
+            "-C",
+            ws_ro.path().to_str().unwrap(),
+            "--endpoint",
+            &format!("{ro_base}/v1/responses"),
+            "-yq",
+            "attempt mutation in read-only mode",
+        ])
+        .output()
+        .unwrap();
+    ro_handle.join().unwrap();
+    assert!(!ro_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&ro_out.stderr).contains("read-only workspace mutated"),
+        "stderr: {}",
+        String::from_utf8_lossy(&ro_out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws_ro.path().join("README.md")).unwrap(),
+        "clean\n"
+    );
+
+    // 2. `afc run --worktree --allow-path "src/alpha/**" --board <PATH> --as worker-1`
+    //    delivers pre-posted `@worker-1` board updates, applies the verified worktree diff
+    //    back onto the Git repo, posts `finish` to the board, and releases active path claims!
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(repo.path().join("src/alpha")).unwrap();
+    std::fs::write(repo.path().join("src/alpha/lib.txt"), "v1\n").unwrap();
+    for git_args in [
+        &["init", "-b", "main"][..],
+        &["config", "user.email", "test@example.com"][..],
+        &["config", "user.name", "AFC CLI Test"][..],
+        &["add", "."][..],
+        &["commit", "-m", "init"][..],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(repo.path())
+                .args(git_args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    let board_dir = tempfile::tempdir().unwrap();
+    let board_path = board_dir.path().join("board.jsonl");
+    let board_str = board_path.to_str().unwrap();
+
+    assert!(
+        afc_bin()
+            .args([
+                "board",
+                "post",
+                "--board",
+                board_str,
+                "--as",
+                "lead",
+                "--kind",
+                "brief",
+                "@worker-1 Upgrade src/alpha/lib.txt to v2-from-board",
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    let wt_step1 = serde_json::json!({
+        "id": "resp_wt_1",
+        "model": "gpt-6-astra",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "wt_call_1",
+            "name": "exec",
+            "arguments": "{\"command\":\"printf 'v2-from-board\\n' > src/alpha/lib.txt\"}"
+        }],
+        "usage": { "input_tokens": 15, "output_tokens": 8 }
+    })
+    .to_string();
+    let wt_step2 = serde_json::json!({
+        "id": "resp_wt_2",
+        "model": "gpt-6-astra",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "wt_call_2",
+            "name": "finish",
+            "arguments": "{\"summary\":\"upgraded alpha\",\"verification\":\"checked file\",\"changed_files\":[\"src/alpha/lib.txt\"]}"
+        }],
+        "usage": { "input_tokens": 20, "output_tokens": 8 }
+    })
+    .to_string();
+
+    let (wt_base, wt_reqs, wt_handle) = spawn_local_http_server(vec![
+        ("200 OK".into(), wt_step1),
+        ("200 OK".into(), wt_step2),
+    ]);
+
+    let wt_out = afc_bin()
+        .env("OPENAI_API_KEY", "sk-stub-wt-key")
+        .args([
+            "run",
+            "--no-keychain",
+            "-m",
+            "gpt-6-astra",
+            "-C",
+            repo.path().to_str().unwrap(),
+            "--worktree",
+            "--allow-path",
+            "src/alpha/**",
+            "--board",
+            board_str,
+            "--as",
+            "worker-1",
+            "--max-tokens",
+            "10000",
+            "--endpoint",
+            &format!("{wt_base}/v1/responses"),
+            "-yq",
+            "upgrade alpha",
+        ])
+        .output()
+        .unwrap();
+    wt_handle.join().unwrap();
+    assert!(
+        wt_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&wt_out.stderr)
+    );
+
+    // Verified patch from detached worktree landed on the main repo!
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("src/alpha/lib.txt")).unwrap(),
+        "v2-from-board\n"
+    );
+
+    // Step 2 outbound LLM request received `board_updates` containing lead's `@worker-1` brief!
+    let second_body = &wt_reqs.lock().unwrap()[1].2;
+    assert!(
+        second_body.contains("board_updates") && second_body.contains("v2-from-board"),
+        "expected board_updates in Step 2 request: {second_body}"
+    );
+
+    // Active claims were released and finish summary was posted to board.jsonl!
+    let claims_out = afc_bin()
+        .args(["board", "claims", "--board", board_str, "--json"])
+        .output()
+        .unwrap();
+    let active_claims: serde_json::Value = serde_json::from_slice(&claims_out.stdout).unwrap();
+    assert!(active_claims.as_array().unwrap().is_empty());
+
+    let read_all = afc_bin()
+        .args(["board", "read", "--board", board_str, "--json"])
+        .output()
+        .unwrap();
+    let posts: serde_json::Value = serde_json::from_slice(&read_all.stdout).unwrap();
+    assert!(
+        posts
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["author"] == "worker-1" && p["kind"] == "finish")
+    );
+}
