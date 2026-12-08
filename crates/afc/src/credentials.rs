@@ -20,9 +20,12 @@ use afc::SecretRedactor;
 pub const DEFAULT_KEYCHAIN_SERVICE: &str = "afc";
 /// Keychain account name for OpenAI API credentials.
 pub const OPENAI_KEYCHAIN_ACCOUNT: &str = "openai-api-key";
-/// Keychain account name for Gemini API credentials.
+/// Keychain account name for Anthropic API credentials.
 pub const ANTHROPIC_KEYCHAIN_ACCOUNT: &str = "anthropic-api-key";
+/// Keychain account name for Gemini API credentials.
 pub const GEMINI_KEYCHAIN_ACCOUNT: &str = "gemini-api-key";
+/// Keychain account name for generic AFC Turn IR HTTP gateway credentials.
+pub const GATEWAY_KEYCHAIN_ACCOUNT: &str = "gateway-token";
 
 /// Logical provider identifier for credential lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +33,7 @@ pub enum CredentialProvider {
     Openai,
     Gemini,
     Anthropic,
+    Gateway,
 }
 
 impl CredentialProvider {
@@ -38,6 +42,7 @@ impl CredentialProvider {
             Self::Anthropic => &["ANTHROPIC_API_KEY"],
             Self::Openai => &["OPENAI_API_KEY"],
             Self::Gemini => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+            Self::Gateway => &["AFC_GATEWAY_TOKEN", "AFC_GATEWAY_API_KEY"],
         }
     }
 
@@ -46,6 +51,7 @@ impl CredentialProvider {
             Self::Anthropic => ANTHROPIC_KEYCHAIN_ACCOUNT,
             Self::Openai => OPENAI_KEYCHAIN_ACCOUNT,
             Self::Gemini => GEMINI_KEYCHAIN_ACCOUNT,
+            Self::Gateway => GATEWAY_KEYCHAIN_ACCOUNT,
         }
     }
 
@@ -54,6 +60,7 @@ impl CredentialProvider {
             Self::Anthropic => "anthropic",
             Self::Openai => "openai",
             Self::Gemini => "gemini",
+            Self::Gateway => "gateway",
         }
     }
 }
@@ -208,6 +215,8 @@ pub fn build_active_secret_redactor(active_secret: &str) -> SecretRedactor {
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
         "ANTHROPIC_API_KEY",
+        "AFC_GATEWAY_TOKEN",
+        "AFC_GATEWAY_API_KEY",
     ] {
         if let Ok(val) = std::env::var(env_name) {
             let trimmed = val.trim();
@@ -399,5 +408,60 @@ mod tests {
         assert_eq!(resolved.secret, "keychain-openai-secret-999");
         assert!(format!("{resolved:?}").contains("[REDACTED]"));
         assert!(!format!("{resolved:?}").contains("keychain-openai-secret-999"));
+    }
+
+    #[test]
+    fn gateway_resolves_token_then_api_key_then_keychain() {
+        let from_token = resolve_provider_credential_with(
+            CredentialProvider::Gateway,
+            &CredentialOptions::default(),
+            |name| match name {
+                "AFC_GATEWAY_TOKEN" => Some("gw-bearer-token-111".to_string()),
+                "AFC_GATEWAY_API_KEY" => Some("gw-fallback-key-222".to_string()),
+                _ => None,
+            },
+            |_svc, _acct| panic!("keychain must not run when AFC_GATEWAY_TOKEN is set"),
+        )
+        .expect("AFC_GATEWAY_TOKEN resolves first");
+        assert_eq!(from_token.secret, "gw-bearer-token-111");
+        assert_eq!(
+            from_token.source,
+            CredentialSource::EnvVar("AFC_GATEWAY_TOKEN")
+        );
+
+        let from_api_key = resolve_provider_credential_with(
+            CredentialProvider::Gateway,
+            &CredentialOptions::default(),
+            |name| match name {
+                "AFC_GATEWAY_API_KEY" => Some("gw-fallback-key-222".to_string()),
+                _ => None,
+            },
+            |_svc, _acct| panic!("keychain must not run when AFC_GATEWAY_API_KEY is set"),
+        )
+        .expect("AFC_GATEWAY_API_KEY resolves as fallback");
+        assert_eq!(from_api_key.secret, "gw-fallback-key-222");
+        assert_eq!(
+            from_api_key.source,
+            CredentialSource::EnvVar("AFC_GATEWAY_API_KEY")
+        );
+
+        let from_keychain = resolve_provider_credential_with(
+            CredentialProvider::Gateway,
+            &CredentialOptions::default(),
+            |_name| None,
+            |svc, acct| {
+                assert_eq!(svc, DEFAULT_KEYCHAIN_SERVICE);
+                assert_eq!(acct, GATEWAY_KEYCHAIN_ACCOUNT);
+                Ok(Some("gw-keychain-secret-333".to_string()))
+            },
+        )
+        .expect("Keychain fallback resolves for gateway");
+        assert_eq!(from_keychain.secret, "gw-keychain-secret-333");
+        let redactor = build_active_secret_redactor(&from_keychain.secret);
+        assert!(
+            !redactor
+                .redact("auth=gw-keychain-secret-333")
+                .contains("gw-keychain-secret-333")
+        );
     }
 }
