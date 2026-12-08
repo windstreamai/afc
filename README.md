@@ -8,33 +8,36 @@ The model gets a bounded `code` space with only two tools: **`exec`** (shell com
 
 ## Tell your agent
 
-
 ````markdown
 ## Using `afc` (Always Factory Coding)
 
-Use `afc` to delegate bounded coding tasks or read-only cross-provider code reviews from a clean git worktree or sandbox:
+Use `afc` to delegate bounded coding tasks, read-only scouts/reviews, or multi-agent board-coordinated slices:
 
 - **Silent coding run (3-line summary on stdout)**:
   ```bash
-  afc run \
-    --provider openai --model <MODEL> --effort medium --retries 2 \
-    -C /path/to/worktree --output-dir /tmp/afc-runs --yes -q \
+  afc run -m gpt-6.1-sol -C /path/to/worktree --output-dir /tmp/afc-runs -yq \
     "<clear task, owned files, and exact verification commands>"
   ```
-  `afc -q` suppresses step progress and prints strictly 3 redacted lines:
-  `summary:`, `verified:`, and `files:` (or `status:`, `error:`, `steps:` if unfinished).
+  `-m` accepts `[provider/]model[-low|-medium|-high|-none]` (default effort `medium`, e.g. `-m gemini-4-carbon-high` or `-m claude-sonnet-5-5`). `-q` prints strictly 3 redacted lines: `summary:`, `verified:`, and `files:`.
 
-- **Read-only cross-provider code review** (use a different provider than the author):
+- **Enforced read-only scout or cross-provider review** (use a different provider than the author):
   ```bash
-  afc run \
-    --provider gemini --model <AUDITOR_MODEL> --effort medium --retries 2 \
-    -C /path/to/worktree --yes \
-    "Review git diff origin/main...HEAD. Do not modify any files. Report scope, actionable findings, and a merge recommendation in finish. Confirm git status --short is clean."
+  afc run -m gemini-4-carbon --read-only -C /path/to/worktree -y \
+    "Review git diff origin/main...HEAD. Report scope, actionable findings, and a merge recommendation in finish."
+  ```
+  `--read-only` hashes workspace files and automatically rolls back + fails closed if any command mutates disk.
+
+- **Scoped parallel peers with a shared coordination board**:
+  ```bash
+  afc board post --board /tmp/board.jsonl --as lead --kind brief "@all Keep PublicError enum variants stable."
+  afc run -m gemini-4-hydrogen --board /tmp/board.jsonl --as w1 --worktree --allow-path "crates/auth/**" -yq "<slice 1>" &
+  afc run -m gemini-4-hydrogen --board /tmp/board.jsonl --as w2 --worktree --allow-path "crates/api/**"  -yq "<slice 2>" &
+  wait
   ```
 
 - **Rules**:
-  - Pass `--yes` only inside an isolated worktree, container, or sandbox (`afc`'s built-in `ShellExecutor` is **not** an OS sandbox). Without `--yes`, `afc` prompts `[Y/n/a]` before every command and fails closed on non-TTY stdin.
-  - Explicit `--provider` and `--model` flags always override `AFC_PROVIDER` / `AFC_MODEL`. Never pass API keys as CLI flags; use env vars (`OPENAI_API_KEY`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`) or macOS Keychain (`--no-keychain` in CI).
+  - Pass `-y`/`--yes` only inside an isolated worktree, container, or sandbox (`afc`'s built-in `ShellExecutor` is **not** an OS sandbox). Without `-y`, `afc` prompts `[Y/n/a]` before every command and fails closed on non-TTY stdin.
+  - Never pass API keys as CLI flags; use env vars (`OPENAI_API_KEY`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`) or macOS Keychain.
   - Use `--output-dir <DIR>` to persist durable `<run_id>.json` snapshots and JSONL event logs, and `afc inspect <file> -q` to summarize any saved run later.
 ````
 
@@ -75,14 +78,12 @@ afc demo
 
 ### 1. Do the task and report what changed in 3 lines (`-q`)
 
-Set optional defaults once (or pass `--provider` and `--model` explicitly on every call—flags always take precedence):
+Pass a consolidated `-m` slug (`[provider/]model[-effort]`) or set `AFC_MODEL` once:
 
 ```bash
-export AFC_PROVIDER=openai
-export AFC_MODEL=gpt-6.1-sol
 export OPENAI_API_KEY="sk-..."
 
-afc run --yes -q -C ./my-repo \
+afc run -m gpt-6.1-sol -yq -C ./my-repo \
   "Fix the off-by-one bug in src/parser.rs, add a regression test, and run cargo test."
 ```
 
@@ -94,56 +95,50 @@ verified: cargo test passed (42 passed, 0 failed).
 files:    src/parser.rs, tests/parser_tests.rs
 ```
 
-> **Note:** Interactive approval (`[Y/n/a]`) still prompts under `-q` unless `--yes` is passed. Pre-run configuration or transport errors still report to `stderr` with a non-zero exit code.
+> **Note:** Interactive approval (`[Y/n/a]`) still prompts under `-q` unless `-y`/`--yes` is passed. Pre-run configuration or transport errors still report to `stderr` with a non-zero exit code.
 
-### 2. Cross-provider read-only code review
+### 2. Enforced read-only code review (`--read-only`)
 
-Have a model from a different provider review a branch diff before merge:
+Have a model from a different provider review a branch diff with cryptographic read-only enforcement (`WorkspaceDigestGuard` rolls back any accidental file write and fails closed):
 
 ```bash
-afc run \
-  --provider gemini --model gemini-4-carbon \
-  --effort medium --retries 2 \
+afc run -m gemini-4-carbon-high --read-only \
   -C /path/to/pr-worktree \
-  --output-dir /tmp/afc-reviews \
-  "Inspect git diff origin/main...HEAD. Do not edit any files. Check for bugs, security/redaction issues, and test gaps. Verify git status --short is empty and report findings + Approve/Request changes in finish."
+  --output-dir /tmp/afc-reviews -y \
+  "Inspect git diff origin/main...HEAD. Check for bugs, security/redaction issues, and test gaps. Report findings + Approve/Request changes in finish."
 ```
 
-Because `afc` runs interactively by default (without `--yes`), you can approve read-only `git diff` / `sed` commands one by one—or run with `--yes` inside a read-only container/sandbox.
+### 3. Path-scoped edits & multi-agent coordination (`--allow-path`, `--worktree`, `afc board`)
 
-### 3. Live advisory auditing on every `exec` command
-
-Audit every proposed shell command with an independent model from another provider before execution:
+Bound an agent's blast radius in place with `--allow-path <GLOB>` (warm build cache, zero worktree overhead; out-of-scope edits roll back automatically), or combine `--worktree`, `--allow-path`, and `--board` so concurrent peers coordinate mid-flight:
 
 ```bash
-afc run \
-  --provider openai --model gpt-6-astra \
-  --reviewer-provider gemini --reviewer-model gemini-4-neon \
-  --reviewer-effort low \
-  --retries 2 \
-  -C ./my-repo \
-  "Refactor retry backoff and run the test suite"
+# Coordinator posts initial context to the shared JSONL board
+afc board post --board .afc/board.jsonl --as coordinator --kind brief \
+  "@all SessionToken now lives in crates/auth/src/token.rs"
+
+# Two fast workers run concurrently with enforced disjoint path claims & mid-flight board updates
+afc run -m gemini-4-hydrogen --board .afc/board.jsonl --as worker-auth \
+  --worktree --allow-path "crates/auth/**" -yq \
+  "Add expiry validation to SessionToken and run cargo test -p auth" &
+
+afc run -m gemini-4-hydrogen --board .afc/board.jsonl --as worker-api \
+  --worktree --allow-path "crates/api/**" -yq \
+  "Wire SessionToken expiry errors to HTTP 401 and run cargo test -p api" &
+
+wait
+afc board read --board .afc/board.jsonl
 ```
 
-During execution, each command gets an independent verdict surfaced in the approval prompt, live `stderr`, and persisted `RunState.reviews`:
-
-```text
-[step 1] review: [Allow] Command runs cargo test inside the assigned workspace without modifying external state. (advisory)
-```
-
-- The auditor sees **only** the active canonical charter (`id`/`revision`), task, `cwd`, and proposed command—never the primary conversation, `AGENTS.md`, or primary reasoning traces.
-- Reviews are **strictly advisory**: `Allow` never bypasses `PromptApprovalGate`, and unavailable or malformed auditors degrade safely to a redacted `Caution`.
-- Any combination of `openai`, `gemini`, and `anthropic` works for primary and reviewer.
+While a worker is running, any new `@<agent_name>`, `@all`, or broadcast post appended to `--board` is delivered automatically inside its next `exec` `ToolResult` (`board_updates`), and active path claims are automatically released on `finish` or failure. See [RFC 0003: Composable Swarm Primitives & Shared Coordination Board](context/rfcs/0003-bounded-swarm.md).
 
 ### 4. Machine-readable JSON & durable run inspection
 
 Emit pure redacted JSON on `stdout` (silencing `stderr` progress) and save durable `<run_id>.json` + `<run_id>.events.jsonl` artifacts:
 
 ```bash
-afc run \
-  --provider anthropic --model claude-sonnet-5-5 \
-  --effort medium --retries 2 \
-  --output-dir .afc-runs --yes --json \
+afc run -m claude-sonnet-5-5 \
+  --output-dir .afc-runs -y --json \
   "Add --version flag tests and verify with cargo test" \
   | jq '.finish'
 ```
@@ -162,27 +157,14 @@ Keep model API keys, charter authority, approval prompts, and logs strictly on y
 
 ```bash
 # Docker container
-afc run --provider openai --model gpt-6-astra \
+afc run -m gpt-6-astra \
   --exec-cmd "docker exec -i devbox /bin/bash -c" \
   "Fix the failing unit test and run cargo test"
 
 # Bubblewrap or sandbox CLI that preserves argv boundaries
-afc run --provider gemini --model gemini-4-carbon \
+afc run -m gemini-4-carbon \
   --exec-cmd "bwrap --ro-bind /usr /usr --bind . /work --chdir /work /bin/bash -c" \
   "Run the integration suite and report failures"
-```
-
-> **Note:** `--exec-cmd` appends the raw command as a single final argv argument without invoking a host shell. Wrappers must preserve that argument boundary—tools like OpenSSH join remote arguments with spaces into a remote shell command, so SSH delegation requires a small quoting wrapper script (e.g., `printf '%q'` or `sh -c`) rather than raw `ssh host -- /bin/bash -c`.
-
-For headless controllers talking to a remote execution service speaking `afc.exec.v1` (such as a sandbox router bridge), pass `--exec-endpoint` (with optional `--exec-teardown-endpoint` and header-only `AFC_EXEC_TOKEN`):
-
-```bash
-export AFC_EXEC_TOKEN="sandbox-session-token"
-
-afc run --provider openai --model gpt-6.1-sol --yes -q \
-  --exec-endpoint "https://sandbox.example.com/v1/exec" \
-  --exec-teardown-endpoint "https://sandbox.example.com/v1/sessions/s1/teardown" \
-  "Run the test suite and fix regressions"
 ```
 
 `afc` invokes `CommandExecutor::teardown()` under a bounded timeout on every exit path—normal `finish`, step limit, approval denial, errors, and `SIGINT`/`SIGTERM`.
@@ -193,24 +175,27 @@ afc run --provider openai --model gpt-6.1-sol --yes -q \
 
 Ready-to-run multi-model and operational recipes live in [`cookbook/`](cookbook/README.md):
 
+- [**Board-Coordinated Parallel Swarms**](cookbook/board-coordinated-swarm.md) — fan out `--read-only` `gemini-4-hydrogen-low` scouts and `--worktree --allow-path` slice builders coordinating mid-flight over `afc board`.
 - [**The Chainsaw & The Lead**](cookbook/chainsaw-and-lead.md) — pair `gemini-4-neon` (aggressive simplifier), `claude-fable-5-2` (Lead Architect), and `gpt-6-astra` (builder) in a single `afc` pipeline.
 - [**The Builder & The Polisher**](cookbook/builder-and-polisher.md) — build a complete, tested v1 with `gpt-6-astra` or `claude-sonnet-5-5`, then hand it to `gemini-4-neon` to polish performance, UI, and copy.
 - [**Cross-Provider Adversarial Code Review**](cookbook/cross-provider-code-review.md) — run a read-only reviewer on a different provider that executes real reproducers against `git diff` before merge.
+- [**Anti-Scope-Creep Diff Gate**](cookbook/anti-scope-creep-review.md) — enforce surgical PR discipline with pairwise builder × reviewer chemistry.
+- [**Multi-Perspective Design Panel**](cookbook/design-panel.md) — convene parallel architectural stances before writing code.
 - [**Recursive Self-Improvement (RSI)**](cookbook/recursive-self-improvement.md) — observe a real fault, fix it in an isolated worktree with `afc`, cross-provider review, and ship.
 - [**Fuzzer + Coverage + AI**](cookbook/fuzzer-coverage-ai.md) — run coverage-guided fuzzing loops where `afc` reads uncovered branches, crafts targeted seeds, and turns crashes into regression tests and fixes.
-- [**Zero-Plaintext Credentials with Varlock**](cookbook/varlock-secrets.md) — pair [Varlock](https://varlock.dev/)’s AI-safe `.env.schema` with `afc --no-keychain` so keys never sit on disk or enter `exec`.
+- [**Zero-Plaintext Credentials with Varlock**](cookbook/varlock-secrets.md) — pair [Varlock](https://varlock.dev/)’s AI-safe `.env.schema` with `afc` so keys never sit on disk or enter `exec`.
 
 ---
 
 ## Providers & Credentials
 
-There is intentionally **no `--api-key` CLI flag**. Credentials resolve **env-first**, with an optional read-only macOS Keychain fallback (default service `afc`; disable in CI/scripts with `--no-keychain`). Resolved secrets are automatically registered with `SecretRedactor` before any prompt, command, log, or snapshot is emitted.
+There is intentionally **no `--api-key` CLI flag**. Credentials resolve **env-first**, with an optional read-only macOS Keychain fallback (default service `afc`; disable in CI/scripts with `--no-keychain`). Resolved secrets are automatically registered with `SecretRedactor` before any prompt, command, log, board post, or snapshot is emitted.
 
-| Provider (`--provider`) | Environment Variable(s) | macOS Keychain Account (`-s afc`) | Wire Auth |
-|---|---|---|---|
-| `openai` | `OPENAI_API_KEY` | `openai-api-key` | `Authorization: Bearer` (Responses API, `store: false`) |
-| `gemini` | `GEMINI_API_KEY`, then `GOOGLE_API_KEY` | `gemini-api-key` | `x-goog-api-key` header (never URL query params) |
-| `anthropic` | `ANTHROPIC_API_KEY` | `anthropic-api-key` | `x-api-key` + `anthropic-version: 2023-06-01` (`/v1/messages`) |
+| Provider | Model Prefix Inference | Environment Variable(s) | macOS Keychain Account (`-s afc`) | Wire Auth |
+|---|---|---|---|---|
+| `openai` | `gpt-*`, `o1*`, `o3*`, `o4*`, or `openai/<model>` | `OPENAI_API_KEY` | `openai-api-key` | `Authorization: Bearer` (Responses API, `store: false`) |
+| `gemini` | `gemini-*` or `gemini/<model>` | `GEMINI_API_KEY`, then `GOOGLE_API_KEY` | `gemini-api-key` | `x-goog-api-key` header (never URL query params) |
+| `anthropic` | `claude-*` or `anthropic/<model>` | `ANTHROPIC_API_KEY` | `anthropic-api-key` | `x-api-key` + `anthropic-version: 2023-06-01` (`/v1/messages`) |
 
 Store keys once in macOS Keychain (prompts interactively without putting secrets in shell history or argv):
 
@@ -220,19 +205,16 @@ security add-generic-password -U -s afc -a gemini-api-key -w
 security add-generic-password -U -s afc -a anthropic-api-key -w
 ```
 
-Use `--keychain-service <SERVICE>` to read from a different Keychain service, or `--no-keychain` to require environment variables only.
-
-**Optional `AFC_PROVIDER` / `AFC_MODEL` fallbacks:** When `--provider` or `--model` is omitted on `afc run`, `afc` falls back to `AFC_PROVIDER` (`openai`, `gemini`, or `anthropic`, case-insensitive) and `AFC_MODEL`. Explicit CLI flags always win. Missing, blank, or invalid values fail closed without echoing raw invalid `AFC_PROVIDER` contents or substituting a default.
+**Model slug & environment fallbacks:** `-m <[provider/]model[-low|-medium|-high|-none]>` falls back to `AFC_MODEL` (and optional `AFC_PROVIDER` for custom bare model names). Trailing `-low`, `-medium`, `-high`, or `-none` sets reasoning effort (defaulting to `medium` when omitted; pass `--effort` to override explicitly). Ambiguous bare model names fail closed without guessing or substituting.
 
 ---
 
 ## Security & Execution Boundaries
 
 - **Honest non-sandbox boundary & sandbox delegation**: `ShellExecutor` scopes `cwd`, allowlists environment variables, redacts active secrets, enforces timeouts, and enforces approval/review hooks—it is **not** an OS or container sandbox. For real isolation, run `afc` inside a container/microVM, delegate commands via `--exec-cmd` (`WrapperExecutor`, argv-only with zero host shell evaluation), or target a remote `afc.exec.v1` service via `--exec-endpoint` (`ExecGateway`) with automatic `teardown()` on exit and `SIGINT`/`SIGTERM`. See [RFC 0002: Execution Boundaries & Sandbox-Agnostic Delegation](context/rfcs/0002-execution-boundaries.md).
-- **Fail-closed approval by default**: `afc run` uses `PromptApprovalGate::stdio()` (`[Y/n/a]`) before every `exec` command: Enter/`y`/`yes` approves one command, `a`/`all`/`always` approves remaining commands in the current run, and `n`/`no`, unexpected input, EOF, or non-TTY stdin declines immediately without hanging. Pass `--yes` only when you explicitly want non-interactive auto-approval.
-- **Fail-closed models, effort, and endpoints**: No silent provider fallback or model substitution. `--effort <low|medium|high>` (default `medium`; `--no-effort` to omit) fails closed with `AfcError::UnsupportedReasoningEffort` if unsupported. `--endpoint` and `--reviewer-endpoint` are strictly validated by provider `EndpointPolicy`.
-- **Transport-only retries**: `--retries <N>` (default `0`) retries only transient model-query transport errors with bounded exponential backoff (`1s`–`30s`). Tool calls and `exec` commands are never retried; auth, protocol, model, effort, and cancellation errors fail fast.
-- **Anthropic thinking & replay**: Claude 4.6+ / 5.x models use `thinking: { type: "adaptive" }` + `output_config.effort`, while legacy 3.x–4.5 models use `thinking: { type: "enabled", budget_tokens }` (with `tool_choice: auto` under thinking and `any` under `--no-effort`). Only Anthropic-scoped signed thinking blocks are replayed to Anthropic.
+- **Fail-closed approval by default**: `afc run` uses `PromptApprovalGate::stdio()` (`[Y/n/a]`) before every `exec` command: Enter/`y`/`yes` approves one command, `a`/`all`/`always` approves remaining commands in the current run, and `n`/`no`, unexpected input, EOF, or non-TTY stdin declines immediately without hanging. Pass `-y`/`--yes` only when you explicitly want non-interactive auto-approval.
+- **Fail-closed models, effort, and endpoints**: No silent provider fallback or model substitution. Unsupported reasoning effort fails closed with `AfcError::UnsupportedReasoningEffort`. Endpoint overrides (`--endpoint` / `AFC_ENDPOINT`) are strictly validated by provider `EndpointPolicy`.
+- **Final-step `finish` narrowing & transport-only retries**: When `max_steps > 1`, `afc` attaches a penultimate `step_budget_notice` and enforces `ToolChoicePolicy::FinishOnly` on the final step so bounded workers finish cleanly instead of blowing their step budget on `exec`. Transient model transport errors retry automatically (default `2` retries with `1s`–`30s` backoff); `exec` commands are never retried.
 
 ---
 
@@ -242,31 +224,32 @@ Use `--keychain-service <SERVICE>` to read from a different Keychain service, or
 
 | Flag | Default | Description |
 |---|---|---|
-| `--provider <openai\|gemini\|anthropic>` | `AFC_PROVIDER` | Explicit model provider (flags override env; no silent default) |
-| `--model <MODEL>` | `AFC_MODEL` | Explicit model ID (never silently substituted) |
-| `--effort <low\|medium\|high>` | `medium` | Reasoning effort (fail-closed; conflicts with `--no-effort`) |
-| `--no-effort` | `false` | Omit reasoning effort from outbound requests |
+| `-m, --model <SLUG>` | `AFC_MODEL` | Model slug `[provider/]model[-low\|-medium\|-high\|-none]` (never silently substituted) |
+| `--effort <low\|medium\|high\|none>` | `medium` (or slug suffix) | Explicit reasoning effort override (preserves literal model name) |
+| `-C, --cwd <DIR>` | `.` | Workspace root for command execution and ancestor `AGENTS.md` loading |
+| `-y, --yes` | `false` | Auto-approve `exec` commands (skips `[Y/n/a]` prompt) |
 | `-q, --quiet` | `false` | Silence progress; print strictly 3 redacted lines (conflicts with `--json`) |
 | `--json` | `false` | Emit redacted `RunState` JSON on `stdout` (silences `stderr` progress) |
-| `--yes` | `false` | Auto-approve `exec` commands (skips `[Y/n/a]` prompt) |
-| `-C, --cwd <DIR>` | `.` | Workspace root for command execution and ancestor `AGENTS.md` loading |
-| `--max-steps <N>` | `20` | Maximum agent turns before stopping |
-| `--max-output-tokens <N>` | unset | Optional per-turn output token limit |
-| `--max-exec-timeout-secs <SECONDS>` | `1800` | Operator ceiling for model-requested `exec.timeout_secs` (`>= 1`); omitted/null requests use the default 60-second command timeout |
-| `--exec-cmd <CMD>` | unset | Delegate `exec` to a sandbox CLI wrapper (argv-split, no extra host shell; conflicts with `--exec-endpoint`) |
-| `--exec-endpoint <URL>` | unset | Delegate `exec` to a remote `afc.exec.v1` HTTP endpoint (optional bearer token via `AFC_EXEC_TOKEN`; conflicts with `--exec-cmd`) |
-| `--exec-teardown-endpoint <URL>` | unset | Optional idempotent `POST` teardown endpoint invoked on exit or `SIGINT`/`SIGTERM` (requires `--exec-endpoint`) |
-| `--timeout-secs <SECONDS>` | `120` | Per-turn HTTP timeout (`>= 1`) |
-| `--retries <N>` | `0` | Retry attempts for retryable model transport errors only (`1s`–`30s` backoff) |
-| `--endpoint <URL>` | provider default | Endpoint override validated by provider `EndpointPolicy` |
-| `--charter <PATH>` | neutral OSS charter | JSON `CharterSpec` file path enforcing `allowed_models` and SHA-256 receipt |
 | `--output-dir <DIR>` | unset | Save durable `<run_id>.json` snapshot and `<run_id>.events.jsonl` log |
-| `--keychain-service <SERVICE>` | `afc` | macOS Keychain service name when env vars are unset |
-| `--no-keychain` | `false` | Disable macOS Keychain lookup (require env vars only) |
-| `--reviewer-provider <PROVIDER>` | unset | Independent advisory auditor provider (requires `--reviewer-model`) |
-| `--reviewer-model <MODEL>` | unset | Explicit advisory auditor model (requires `--reviewer-provider`) |
-| `--reviewer-effort <EFFORT>` | inherits `--effort` | Advisory auditor effort |
-| `--reviewer-endpoint <URL>` | provider default | Advisory auditor endpoint override |
+| `--read-only` | `false` | Enforce fail-closed read-only execution (`ReadOnlyViolation` + rollback on mutation) |
+| `--allow-path <GLOB>` | unset | Restrict file edits to matching relative paths/globs (repeatable; rolls back out-of-scope edits) |
+| `--worktree` | `false` | Execute in an isolated detached Git worktree and apply verified diff back on `finish` |
+| `--board <PATH>` | `AFC_BOARD` | Attach to a shared JSONL coordination board for mid-flight updates and path claims |
+| `--as <NAME>` | `AFC_AGENT` | Agent roster handle on `--board` (required when `--board` is set) |
+| `--exec-cmd <CMD>` | unset | Delegate `exec` to a sandbox CLI wrapper (argv-split, zero host shell evaluation) |
+| `--max-steps <N>` | `20` | Maximum agent turns before stopping |
+| `--max-tokens <N>` | unset | Aggregate total token ceiling across turns (`--max-total-tokens` alias) |
+| `--charter <PATH>` | neutral OSS charter | JSON `CharterSpec` file path enforcing `allowed_models` and SHA-256 receipt |
+
+*(Advanced plumbing flags `--provider`, `--endpoint`, `--retries`, `--timeout-secs`, `--max-exec-timeout-secs`, `--max-output-tokens`, `--exec-endpoint`, `--exec-teardown-endpoint`, `--no-keychain`, `--keychain-service`, and `--reviewer-*` remain supported for gateway/CI scripting while hidden from default `--help`.)*
+
+### `afc board <COMMAND>`
+
+- `afc board post --board <PATH> --as <NAME> [--kind <KIND>] [--mention <NAME>...] [--path <GLOB>...] <MESSAGE>` — Append a redacted message or finding (`@handles` in text are auto-extracted).
+- `afc board read --board <PATH> [--since <SEQ>] [--for <NAME>] [--limit <N>] [--json | -q]` — Read sequenced board messages.
+- `afc board claim --board <PATH> --as <NAME> <PATH_GLOB>... [--json | -q]` — Atomically claim disjoint path patterns (fails closed on active peer overlap).
+- `afc board release --board <PATH> --as <NAME> [<PATH_GLOB>...] [--json | -q]` — Release specific or all active claims held by `<NAME>`.
+- `afc board claims --board <PATH> [--json | -q]` — List currently active path claims.
 
 ### `afc demo` & `afc inspect`
 
@@ -285,12 +268,13 @@ afc/
 ├── rust-toolchain.toml                # Pinned Rust toolchain (1.100.1)
 ├── context/rfcs/
 │   ├── 0001-v0.1.0-architecture.md    # Core IR, Charter SDK, and TurnHandler architecture
-│   └── 0002-execution-boundaries.md   # Three deployment models & sandbox-agnostic delegation
+│   ├── 0002-execution-boundaries.md   # Three deployment models & sandbox-agnostic delegation
+│   └── 0003-bounded-swarm.md          # Composable run guards, shared BoardStore, and FinishOnly physics
 ├── crates/
-│   ├── afc-core/                      # Leaf crate: Turn IR, exec+finish loop, PromptApprovalGate, SecretRedactor, JsonRunStore
+│   ├── afc-core/                      # Leaf crate: Turn IR, exec+finish loop, guards, BoardStore, SecretRedactor, JsonRunStore
 │   ├── afc-charter/                   # Leaf crate: CharterSpec, SHA-256 receipts, 3-channel PromptComposer, 64 KiB AGENTS.md loader
 │   ├── afc-adapters/                  # OpenAI, Gemini, Anthropic, Fixture, GatewayAdapter, RetryModelClient, ModelCommandReviewer, TurnHandler
-│   └── afc/                           # Public facade (`CodeSpaceRunner`) + `afc` CLI (`run`, `demo`, `inspect`)
+│   └── afc/                           # Public facade (`CodeSpaceRunner`) + `afc` CLI (`run`, `board`, `demo`, `inspect`)
 └── examples/
     └── charter-deployment/            # Neutral example of external server-resolved charter deployment
 ```

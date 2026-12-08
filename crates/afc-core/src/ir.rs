@@ -242,6 +242,19 @@ impl StopReason {
     }
 }
 
+/// Tool selection policy for a model turn in the bounded `code` space.
+///
+/// - [`ToolChoicePolicy::Any`] (default): permits either `exec` or `finish`.
+/// - [`ToolChoicePolicy::FinishOnly`]: narrows tool selection strictly to `finish`
+///   (used on the final step of a bounded run so workers never exhaust `max_steps`
+///   by calling `exec` on their last turn).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolChoicePolicy {
+    Any,
+    FinishOnly,
+}
+
 /// Token usage accounting reported by a model or gateway turn.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenUsage {
@@ -253,6 +266,31 @@ pub struct TokenUsage {
     pub cached_input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_tokens: Option<u64>,
+}
+
+impl TokenUsage {
+    /// Returns the reported `total_tokens`, or `input_tokens + output_tokens` when omitted.
+    pub fn effective_total(&self) -> u64 {
+        self.total_tokens
+            .unwrap_or_else(|| self.input_tokens.saturating_add(self.output_tokens))
+    }
+
+    /// Accumulates another [`TokenUsage`] snapshot into `self` with saturating arithmetic.
+    pub fn saturating_add_assign(&mut self, other: &Self) {
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        if let Some(r) = other.reasoning_tokens {
+            self.reasoning_tokens = Some(self.reasoning_tokens.unwrap_or(0).saturating_add(r));
+        }
+        if let Some(c) = other.cached_input_tokens {
+            self.cached_input_tokens =
+                Some(self.cached_input_tokens.unwrap_or(0).saturating_add(c));
+        }
+        self.total_tokens = Some(
+            self.effective_total()
+                .saturating_add(other.effective_total()),
+        );
+    }
 }
 
 /// Lightweight provenance reference to the resolved charter applied on a turn.
@@ -274,6 +312,8 @@ pub struct TurnRequest {
     pub max_output_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<ToolChoicePolicy>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
 }

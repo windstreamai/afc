@@ -14,44 +14,47 @@ fn cli_run_help_documents_flags_and_has_no_api_key_flag() {
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     for expected in [
-        "--provider",
-        "--model",
+        "-m, --model",
         "--effort",
-        "--no-effort",
-        "--cwd",
-        "--max-steps",
-        "--max-output-tokens",
-        "--retries",
-        "--timeout-secs",
-        "--max-exec-timeout-secs",
-        "--exec-cmd",
-        "--exec-endpoint",
-        "--exec-teardown-endpoint",
-        "--endpoint",
-        "--charter",
-        "--output-dir",
-        "--keychain-service",
-        "--no-keychain",
-        "--yes",
+        "-C, --cwd",
+        "-y, --yes",
+        "-q, --quiet",
         "--json",
+        "--output-dir",
+        "--read-only",
+        "--allow-path",
+        "--worktree",
+        "--board",
+        "--as",
+        "--exec-cmd",
+        "--max-steps",
+        "--max-tokens",
+        "--charter",
     ] {
         assert!(
             stdout.contains(expected),
             "expected '{expected}' in `afc run --help`, got:\n{stdout}"
         );
     }
-    assert!(
-        !stdout.contains("--api-key"),
-        "CLI must NEVER expose an --api-key flag"
-    );
+    for hidden_or_forbidden in [
+        "--api-key",
+        "--reviewer-api-key",
+        "--no-keychain",
+        "--keychain-service",
+        "--exec-teardown-endpoint",
+        "--reviewer-provider",
+    ] {
+        assert!(
+            !stdout.contains(hidden_or_forbidden),
+            "flag '{hidden_or_forbidden}' must not appear in default `afc run --help`:\n{stdout}"
+        );
+    }
 
     // Passing --api-key must be rejected by clap.
     let bad = afc_bin()
         .args([
             "run",
-            "--provider",
-            "openai",
-            "--model",
+            "-m",
             "gpt-6-astra",
             "--api-key",
             "sk-should-fail",
@@ -395,15 +398,19 @@ fn reviewer_flags_require_complete_configuration() {
     }
     let help = afc_bin().args(["run", "--help"]).output().unwrap();
     let help = String::from_utf8_lossy(&help.stdout);
-    for flag in [
-        "--reviewer-provider",
-        "--reviewer-model",
-        "--reviewer-effort",
-        "--reviewer-endpoint",
-    ] {
-        assert!(help.contains(flag));
-    }
     assert!(!help.contains("--reviewer-api-key"));
+    let bad_rev_key = afc_bin()
+        .args([
+            "run",
+            "-m",
+            "gpt-6-astra",
+            "--reviewer-api-key",
+            "sk-nope",
+            "task",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_rev_key.status.success());
 }
 
 #[test]
@@ -1136,5 +1143,370 @@ fn cli_run_ingests_varlock_env_sensitive_secrets_and_strips_blob_from_exec() {
     assert!(
         !second_req_body.contains("has_blob=yes"),
         "__VARLOCK_ENV must be stripped from exec subprocess: {second_req_body}"
+    );
+}
+
+#[test]
+fn cli_run_consolidated_model_slug_end_to_end_offline() {
+    let openai_finish = serde_json::json!({
+        "id": "resp_slug",
+        "model": "gpt-6-astra",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "call_slug_1",
+            "name": "finish",
+            "arguments": "{\"summary\":\"completed with agy slug\",\"verification\":\"checked wire request\",\"changed_files\":[]}"
+        }],
+        "usage": { "input_tokens": 20, "output_tokens": 10 }
+    })
+    .to_string();
+
+    let (oai_base, oai_reqs, oai_handle) =
+        spawn_local_http_server(vec![("200 OK".into(), openai_finish)]);
+
+    let out = afc_bin()
+        .env("OPENAI_API_KEY", "sk-stub-slug-key")
+        .args([
+            "run",
+            "--no-keychain",
+            "-m",
+            "gpt-6-astra-high",
+            "--endpoint",
+            &format!("{oai_base}/v1/responses"),
+            "-yq",
+            "verify agy model slug",
+        ])
+        .output()
+        .expect("run afc -m gpt-6-astra-high");
+    oai_handle.join().unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_three_lines(&stdout, ["summary:  ", "verified: ", "files:    "]);
+
+    let req_json: serde_json::Value =
+        serde_json::from_str(&oai_reqs.lock().unwrap()[0].2).expect("valid JSON request");
+    assert_eq!(req_json["model"], "gpt-6-astra");
+    assert_eq!(req_json["reasoning"]["effort"], "high");
+
+    // Ambiguous bare model without provider prefix fails closed before network.
+    let bad = run_env_cmd()
+        .args(["run", "--no-keychain", "-m", "ambiguous-custom-model", "t"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("cannot infer provider"));
+}
+
+#[test]
+fn cli_board_subcommand_post_claim_read_release_and_redaction_offline() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let board_file = tmp.path().join("board.jsonl");
+    let board = board_file.to_str().unwrap();
+    let canary_secret = "sk-synthetic-board-secret-4422";
+
+    // 1. Post a brief mentioning @worker-1 while an active env secret is present.
+    let post_out = afc_bin()
+        .env("OPENAI_API_KEY", canary_secret)
+        .args([
+            "board",
+            "post",
+            "--board",
+            board,
+            "--as",
+            "coordinator",
+            "--kind",
+            "brief",
+            &format!("@worker-1 Keep AuthError stable (token={canary_secret})"),
+        ])
+        .output()
+        .expect("afc board post");
+    assert!(
+        post_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&post_out.stderr)
+    );
+    let raw_disk = std::fs::read_to_string(&board_file).unwrap();
+    assert!(
+        !raw_disk.contains(canary_secret),
+        "active env secret leaked to board.jsonl: {raw_disk}"
+    );
+    assert!(raw_disk.contains("[REDACTED]"));
+
+    // 2. Claim crates/auth/** as worker-1; overlapping claim by worker-2 MUST fail closed.
+    let claim_ok = afc_bin()
+        .args([
+            "board",
+            "claim",
+            "--board",
+            board,
+            "--as",
+            "worker-1",
+            "crates/auth/**",
+        ])
+        .output()
+        .unwrap();
+    assert!(claim_ok.status.success());
+
+    let claim_conflict = afc_bin()
+        .args([
+            "board",
+            "claim",
+            "--board",
+            board,
+            "--as",
+            "worker-2",
+            "crates/auth/src/token.rs",
+        ])
+        .output()
+        .unwrap();
+    assert!(!claim_conflict.status.success());
+    assert!(
+        String::from_utf8_lossy(&claim_conflict.stderr).contains("overlapping active peer claims")
+    );
+
+    // 3. Read filtered `--for worker-1 --json` returns the @worker-1 brief, while `--for worker-2` skips it.
+    let read_w1 = afc_bin()
+        .args([
+            "board", "read", "--board", board, "--for", "worker-1", "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(read_w1.status.success());
+    let posts_w1: serde_json::Value = serde_json::from_slice(&read_w1.stdout).unwrap();
+    assert_eq!(posts_w1.as_array().unwrap().len(), 1);
+    assert_eq!(posts_w1[0]["author"], "coordinator");
+
+    let read_w2 = afc_bin()
+        .args([
+            "board", "read", "--board", board, "--for", "worker-2", "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(read_w2.status.success());
+    let posts_w2: serde_json::Value = serde_json::from_slice(&read_w2.stdout).unwrap();
+    // worker-2 sees worker-1's broadcast `claim` post, NOT coordinator's private `@worker-1` brief!
+    let w2_arr = posts_w2.as_array().unwrap();
+    assert_eq!(w2_arr.len(), 1);
+    assert_eq!(w2_arr[0]["kind"], "claim");
+
+    // 4. Release worker-1's claim -> worker-2 can now claim crates/auth/src/token.rs.
+    let rel = afc_bin()
+        .args(["board", "release", "--board", board, "--as", "worker-1"])
+        .output()
+        .unwrap();
+    assert!(rel.status.success());
+
+    let claim_w2_after = afc_bin()
+        .args([
+            "board",
+            "claim",
+            "--board",
+            board,
+            "--as",
+            "worker-2",
+            "crates/auth/src/token.rs",
+        ])
+        .output()
+        .unwrap();
+    assert!(claim_w2_after.status.success());
+}
+
+#[test]
+fn cli_run_read_only_allow_path_worktree_and_board_end_to_end_offline() {
+    // 1. `afc run --read-only` rolls back mutated files and exits non-zero with ReadOnlyViolation.
+    let ws_ro = tempfile::tempdir().unwrap();
+    std::fs::write(ws_ro.path().join("README.md"), "clean\n").unwrap();
+
+    let ro_exec_turn = serde_json::json!({
+        "id": "resp_ro_1",
+        "model": "gpt-6-astra",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "ro_call_1",
+            "name": "exec",
+            "arguments": "{\"command\":\"printf 'dirty\\n' > README.md\"}"
+        }],
+        "usage": { "input_tokens": 10, "output_tokens": 5 }
+    })
+    .to_string();
+    let (ro_base, _, ro_handle) = spawn_local_http_server(vec![("200 OK".into(), ro_exec_turn)]);
+
+    let ro_out = afc_bin()
+        .env("OPENAI_API_KEY", "sk-stub-ro-key")
+        .args([
+            "run",
+            "--no-keychain",
+            "-m",
+            "gpt-6-astra",
+            "--read-only",
+            "-C",
+            ws_ro.path().to_str().unwrap(),
+            "--endpoint",
+            &format!("{ro_base}/v1/responses"),
+            "-yq",
+            "attempt mutation in read-only mode",
+        ])
+        .output()
+        .unwrap();
+    ro_handle.join().unwrap();
+    assert!(!ro_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&ro_out.stderr).contains("read-only workspace mutated"),
+        "stderr: {}",
+        String::from_utf8_lossy(&ro_out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws_ro.path().join("README.md")).unwrap(),
+        "clean\n"
+    );
+
+    // 2. `afc run --worktree --allow-path "src/alpha/**" --board <PATH> --as worker-1`
+    //    delivers pre-posted `@worker-1` board updates, applies the verified worktree diff
+    //    back onto the Git repo, posts `finish` to the board, and releases active path claims!
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(repo.path().join("src/alpha")).unwrap();
+    std::fs::write(repo.path().join("src/alpha/lib.txt"), "v1\n").unwrap();
+    for git_args in [
+        &["init", "-b", "main"][..],
+        &["config", "user.email", "test@example.com"][..],
+        &["config", "user.name", "AFC CLI Test"][..],
+        &["add", "."][..],
+        &["commit", "-m", "init"][..],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(repo.path())
+                .args(git_args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    let board_dir = tempfile::tempdir().unwrap();
+    let board_path = board_dir.path().join("board.jsonl");
+    let board_str = board_path.to_str().unwrap();
+
+    assert!(
+        afc_bin()
+            .args([
+                "board",
+                "post",
+                "--board",
+                board_str,
+                "--as",
+                "lead",
+                "--kind",
+                "brief",
+                "@worker-1 Upgrade src/alpha/lib.txt to v2-from-board",
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    let wt_step1 = serde_json::json!({
+        "id": "resp_wt_1",
+        "model": "gpt-6-astra",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "wt_call_1",
+            "name": "exec",
+            "arguments": "{\"command\":\"printf 'v2-from-board\\n' > src/alpha/lib.txt\"}"
+        }],
+        "usage": { "input_tokens": 15, "output_tokens": 8 }
+    })
+    .to_string();
+    let wt_step2 = serde_json::json!({
+        "id": "resp_wt_2",
+        "model": "gpt-6-astra",
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": "wt_call_2",
+            "name": "finish",
+            "arguments": "{\"summary\":\"upgraded alpha\",\"verification\":\"checked file\",\"changed_files\":[\"src/alpha/lib.txt\"]}"
+        }],
+        "usage": { "input_tokens": 20, "output_tokens": 8 }
+    })
+    .to_string();
+
+    let (wt_base, wt_reqs, wt_handle) = spawn_local_http_server(vec![
+        ("200 OK".into(), wt_step1),
+        ("200 OK".into(), wt_step2),
+    ]);
+
+    let wt_out = afc_bin()
+        .env("OPENAI_API_KEY", "sk-stub-wt-key")
+        .args([
+            "run",
+            "--no-keychain",
+            "-m",
+            "gpt-6-astra",
+            "-C",
+            repo.path().to_str().unwrap(),
+            "--worktree",
+            "--allow-path",
+            "src/alpha/**",
+            "--board",
+            board_str,
+            "--as",
+            "worker-1",
+            "--max-tokens",
+            "10000",
+            "--endpoint",
+            &format!("{wt_base}/v1/responses"),
+            "-yq",
+            "upgrade alpha",
+        ])
+        .output()
+        .unwrap();
+    wt_handle.join().unwrap();
+    assert!(
+        wt_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&wt_out.stderr)
+    );
+
+    // Verified patch from detached worktree landed on the main repo!
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("src/alpha/lib.txt")).unwrap(),
+        "v2-from-board\n"
+    );
+
+    // Step 2 outbound LLM request received `board_updates` containing lead's `@worker-1` brief!
+    let second_body = &wt_reqs.lock().unwrap()[1].2;
+    assert!(
+        second_body.contains("board_updates") && second_body.contains("v2-from-board"),
+        "expected board_updates in Step 2 request: {second_body}"
+    );
+
+    // Active claims were released and finish summary was posted to board.jsonl!
+    let claims_out = afc_bin()
+        .args(["board", "claims", "--board", board_str, "--json"])
+        .output()
+        .unwrap();
+    let active_claims: serde_json::Value = serde_json::from_slice(&claims_out.stdout).unwrap();
+    assert!(active_claims.as_array().unwrap().is_empty());
+
+    let read_all = afc_bin()
+        .args(["board", "read", "--board", board_str, "--json"])
+        .output()
+        .unwrap();
+    let posts: serde_json::Value = serde_json::from_slice(&read_all.stdout).unwrap();
+    assert!(
+        posts
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["author"] == "worker-1" && p["kind"] == "finish")
     );
 }

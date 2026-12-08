@@ -6,7 +6,8 @@ Each recipe anchors on the concise **`afc` Reference Pattern**, followed by a co
 
 | Recipe | What it shows | Providers / Tools |
 | --- | --- | --- |
-| [**The Multi-Model Design Panel**](design-panel.md) | Fan out 3 read-only panelists in parallel (`gemini-4-neon`, `gpt-6-astra`, `claude-fable-5-2`), then review agreements, disagreements, and tradeoffs together | Gemini + OpenAI + Anthropic |
+| [**Board-Coordinated Parallel Swarms**](board-coordinated-swarm.md) | Fan out `--read-only` `gemini-4-hydrogen-low` scouts and `--worktree --allow-path` slice builders over `afc board` with live mid-flight `@mention` updates | Gemini + Anthropic / OpenAI + `afc board` |
+| [**The Multi-Model Design Panel**](design-panel.md) | Fan out 3 `--read-only` panelists in parallel (`gemini-4-neon`, `gpt-6-astra`, `claude-fable-5-2`), then review agreements, disagreements, and tradeoffs together | Gemini + OpenAI + Anthropic |
 | [**The Chainsaw & The Lead**](chainsaw-and-lead.md) | Pair an aggressive simplifier (`gemini-4-neon`), a Lead Architect (`claude-fable-5-2`), and a decisive builder (`gpt-6-astra`) | Gemini + Anthropic + OpenAI |
 | [**The Builder & The Polisher**](builder-and-polisher.md) | Ship a tested v1 from zero (`gpt-6-astra` or `claude-sonnet-5-5`), then hand off to `gemini-4-neon` for performance, UI, and copy polish | OpenAI / Anthropic + Gemini |
 | [**Anti-Scope-Creep Review Loops**](anti-scope-creep-review.md) | Empirical `hourglass` + `afc` precision/recall matrix + shared `AGENTS.md` P0/P1 review guardrails and diff-churn circuit breaker | OpenAI + Gemini + Anthropic + [`hourglass`](https://github.com/windstreamai/hourglass) |

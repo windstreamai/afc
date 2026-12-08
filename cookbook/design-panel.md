@@ -15,9 +15,9 @@ Fan out three read-only frontier models in parallel via `afc`—each with a dist
 ## Reference: `afc` Pattern
 
 ```bash
-afc run --provider gemini --model gemini-4-neon --effort medium --yes --json "Read-only architecture audit for <GOAL>..." &
-afc run --provider openai --model gpt-6-astra --effort medium --yes --json "Read-only risk & execution audit for <GOAL>..." &
-afc run --provider anthropic --model claude-fable-5-2 --effort medium --yes --json "Read-only validation & rigor audit for <GOAL>..." &
+afc run -m gemini-4-neon    --read-only -y --json "Architecture audit for <GOAL>..." &
+afc run -m gpt-6-astra      --read-only -y --json "Risk & execution audit for <GOAL>..." &
+afc run -m claude-fable-5-2 --read-only -y --json "Validation & rigor audit for <GOAL>..." &
 wait
 ```
 

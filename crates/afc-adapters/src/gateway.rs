@@ -13,8 +13,8 @@ use std::time::Duration;
 use afc_charter::{CharterAuthorityMode, CharterReceipt};
 use afc_core::{
     AfcError, AfcResult, CONTRACT_VERSION, CharterReceiptRef, ModelClient, PromptChannels,
-    ReasoningEffort, StopReason, TokenUsage, TurnItem, TurnRequest, TurnResponse, async_trait,
-    parse_turn_output, validate_turn_request,
+    ReasoningEffort, StopReason, TokenUsage, ToolChoicePolicy, TurnItem, TurnRequest, TurnResponse,
+    async_trait, parse_turn_output, validate_turn_request,
 };
 use serde::{Deserialize, Serialize};
 
@@ -98,6 +98,8 @@ pub struct GatewayTurnRequest {
     pub max_output_tokens: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<ToolChoicePolicy>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
 }
@@ -310,6 +312,7 @@ impl GatewayAdapter {
             items: request.items.clone(),
             max_output_tokens,
             reasoning_effort: request.reasoning_effort,
+            tool_choice: request.tool_choice,
             metadata: request.metadata.clone(),
         };
 

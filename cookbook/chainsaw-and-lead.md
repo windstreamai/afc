@@ -25,9 +25,9 @@ Break model overcaution by pairing a bold simplifier (`gemini-4-neon`), a Lead A
 ## Reference: `afc` Pattern
 
 ```bash
-afc run --provider gemini --model gemini-4-neon --effort medium --yes -q "Plan-only chainsaw simplification of <TARGET> -> .afc-plan-neon.md"
-afc run --provider anthropic --model claude-fable-5-2 --effort medium --yes -q "Lead Architect: critique .afc-plan-neon.md -> .afc-plan-lead.md"
-afc run --provider openai --model gpt-6-astra --effort medium --yes -q "Implement .afc-plan-lead.md and verify build/lint/tests"
+afc run -m gemini-4-neon    --allow-path .afc-plan-neon.md -yq "Plan-only chainsaw simplification of <TARGET> -> .afc-plan-neon.md"
+afc run -m claude-fable-5-2 --allow-path .afc-plan-lead.md -yq "Lead Architect: critique .afc-plan-neon.md -> .afc-plan-lead.md"
+afc run -m gpt-6-astra -yq "Implement .afc-plan-lead.md and verify build/lint/tests"
 ```
 
 ## Tell your agent

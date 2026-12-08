@@ -145,6 +145,7 @@ mod tests {
             items: vec![],
             max_output_tokens: None,
             reasoning_effort: None,
+            tool_choice: None,
             metadata: Default::default(),
         }
     }

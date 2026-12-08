@@ -17,8 +17,8 @@ use std::sync::Arc;
 use afc_charter::{CharterSpec, ComposedChannels, PromptComposer};
 use afc_core::{
     AfcError, AfcResult, CONTRACT_VERSION, CharterReceiptRef, PromptChannels, ReasoningEffort,
-    StopReason, TokenUsage, TurnItem, async_trait, parse_turn_output, validate_channels,
-    validate_history,
+    StopReason, TokenUsage, ToolChoicePolicy, TurnItem, async_trait, parse_turn_output,
+    validate_channels, validate_history,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +46,7 @@ pub struct ModelCompletionInput {
     pub items: Vec<TurnItem>,
     pub max_output_tokens: u32,
     pub reasoning_effort: Option<ReasoningEffort>,
+    pub tool_choice: Option<ToolChoicePolicy>,
     pub metadata: BTreeMap<String, String>,
 }
 
@@ -405,6 +406,7 @@ where
             items: wire.items,
             max_output_tokens: wire.max_output_tokens,
             reasoning_effort: wire.reasoning_effort,
+            tool_choice: wire.tool_choice,
             metadata: wire.metadata,
         };
 

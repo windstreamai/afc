@@ -416,6 +416,7 @@ fn protocol_rejects_system_role_in_items_and_enforces_bounds() {
         }],
         max_output_tokens: Some(4096),
         reasoning_effort: Some(ReasoningEffort::Medium),
+        tool_choice: None,
         metadata: BTreeMap::new(),
     };
     assert!(validate_turn_request(&req).is_ok());

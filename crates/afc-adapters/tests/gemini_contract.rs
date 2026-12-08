@@ -32,6 +32,7 @@ fn sample_gemini_request(
         }],
         max_output_tokens: Some(4096),
         reasoning_effort: effort,
+        tool_choice: None,
         metadata: BTreeMap::new(),
     }
 }
