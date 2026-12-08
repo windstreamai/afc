@@ -10,15 +10,15 @@ exclude = ["fuzz"]
 resolver = "2"
 
 [workspace.package]
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 license = "Apache-2.0"
 rust-version = "1.100.1"
 
 [workspace.dependencies]
-afc-core = { path = "crates/afc-core", version = "0.4.1" }
-afc-charter = { path = "crates/afc-charter", version = "0.4.1" }
-afc-adapters = { path = "crates/afc-adapters", version = "0.4.1" }
+afc-core = { path = "crates/afc-core", version = "0.5.0" }
+afc-charter = { path = "crates/afc-charter", version = "0.5.0" }
+afc-adapters = { path = "crates/afc-adapters", version = "0.5.0" }
 
 async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }

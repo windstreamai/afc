@@ -1,6 +1,6 @@
 # RFC 0003: Composable Swarm Primitives & Shared Coordination Board
 
-- **Status:** Implemented (`afc 0.4.x`)
+- **Status:** Implemented (`v0.5.0`)
 - **Crates:** `afc-core` (`guards`, `board`, `ir`, `agent`, `error`), `afc-adapters` (`gemini`, `openai`, `anthropic`, `gateway`, `handler`, `fixture`), `afc` (facade + CLI)
 - **Depends on:** [RFC 0001: v0.1.0 Architecture](0001-v0.1.0-architecture.md), [RFC 0002: Execution Boundaries](0002-execution-boundaries.md)
 
