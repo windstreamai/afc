@@ -2,7 +2,7 @@
 
 Harden a CLI, library, or agent harness by turning real observed faults into isolated worktree fixes, cross-provider reviews, and live workload re-verification via `afc`.
 
-**How `windstreamai/afc` evolved from `v0.1.0` to `v0.4.1+`:**
+**How `windstreamai/afc` evolved from `v0.1.0` to `v0.5.0`:**
 
 | Release | Observed fault | Outcome |
 | --- | --- | --- |
@@ -10,7 +10,7 @@ Harden a CLI, library, or agent harness by turning real observed faults into iso
 | `v0.3.1` | Verbose stdout cluttered delegation | `claude-sonnet-5-5` shipped `-q` + env fallbacks; `gpt-6.1-sol` review caught redaction bug before merge (PR #18) |
 | `v0.4.0` | Long-horizon benchmark exposed 4 runtime faults | `gpt-6-astra` fixed all 4 in 18 steps; flipped a 4.8h task from failure to pass (PR #22) |
 | `v0.4.1+` | Chemistry matrix caught Anthropic `end_turn` decode error | Added `end_turn` decoding + bounded nudge; flipped `claude-sonnet-5-5` R1 from crash to 2/2 P1 recall in 7.1s (PR #37) |
-| `v0.4.x` | Upfront waterfall omniscience & final-step `exec` exhaustion | Shipped `--read-only`/`--allow-path`/`--worktree` guards, `afc board` mid-flight updates, `FinishOnly` narrowing, and `-m` model slugs (PR #46) |
+| `v0.5.0` | Upfront waterfall omniscience & final-step `exec` exhaustion | Shipped `--read-only`/`--allow-path`/`--worktree` guards, `afc board` mid-flight updates, `FinishOnly` narrowing, and `-m` model slugs (PR #46) |
 
 ## Reference: `afc` Pattern
 
