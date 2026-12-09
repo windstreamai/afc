@@ -196,6 +196,7 @@ There is intentionally **no `--api-key` CLI flag**. Credentials resolve **env-fi
 | `openai` | `gpt-*`, `o1*`, `o3*`, `o4*`, or `openai/<model>` | `OPENAI_API_KEY` | `openai-api-key` | `Authorization: Bearer` (Responses API, `store: false`) |
 | `gemini` | `gemini-*` or `gemini/<model>` | `GEMINI_API_KEY`, then `GOOGLE_API_KEY` | `gemini-api-key` | `x-goog-api-key` header (never URL query params) |
 | `anthropic` | `claude-*` or `anthropic/<model>` | `ANTHROPIC_API_KEY` | `anthropic-api-key` | `x-api-key` + `anthropic-version: 2023-06-01` (`/v1/messages`) |
+| `gateway` | `gateway/<model>` or `--provider gateway` | `AFC_GATEWAY_TOKEN`, then `AFC_GATEWAY_API_KEY` | `gateway-token` | `Authorization: Bearer` (`afc.code.turn.v1` `TurnHandler`) |
 
 Store keys once in macOS Keychain (prompts interactively without putting secrets in shell history or argv):
 
@@ -241,7 +242,7 @@ security add-generic-password -U -s afc -a anthropic-api-key -w
 | `--max-tokens <N>` | unset | Aggregate total token ceiling across turns (`--max-total-tokens` alias) |
 | `--charter <PATH>` | neutral OSS charter | JSON `CharterSpec` file path enforcing `allowed_models` and SHA-256 receipt |
 
-*(Advanced plumbing flags `--provider`, `--endpoint`, `--retries`, `--timeout-secs`, `--max-exec-timeout-secs`, `--max-output-tokens`, `--exec-endpoint`, `--exec-teardown-endpoint`, `--no-keychain`, `--keychain-service`, and `--reviewer-*` remain supported for gateway/CI scripting while hidden from default `--help`.)*
+*(Advanced plumbing flags `--provider`, `--endpoint`, `--session-id`, `--retries`, `--timeout-secs`, `--max-exec-timeout-secs`, `--max-output-tokens`, `--exec-endpoint`, `--exec-teardown-endpoint`, `--no-keychain`, `--keychain-service`, and `--reviewer-*` remain supported for gateway/CI scripting while hidden from default `--help`.)*
 
 ### `afc board <COMMAND>`
 

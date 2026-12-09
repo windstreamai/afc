@@ -12,12 +12,12 @@ use afc::{
     AlwaysApprove, ApprovalGate, BoardPost, BoardStore, CharterAuthorityMode, CharterReceiptRef,
     CharterSpec, CodeSpaceRunner, CommandExecutor, DEFAULT_TEARDOWN_TIMEOUT, EndpointPolicy,
     EventSink, ExecGateway, ExecGatewayConfig, FileBoardStore, FixtureAdapter, FixtureTurn,
-    GeminiConfig, GeminiGenerateContentAdapter, JsonRunStore, ModelClient, ModelCommandReviewer,
-    ModelReviewerConfig, NewBoardPost, NoopEventSink, OpenAiConfig, OpenAiResponsesAdapter,
-    PathClaim, PostKind, PromptApprovalGate, ReasoningEffort, RetryModelClient, RetryPolicy,
-    ReviewerProvider, RunControl, RunState, SecretRedactor, ShellExecutor, ShellExecutorConfig,
-    TurnItem, WrapperExecutor, WrapperExecutorConfig, split_shell_words, teardown_executor,
-    validate_gemini_model_name,
+    GatewayAdapter, GatewayConfig, GeminiConfig, GeminiGenerateContentAdapter, JsonRunStore,
+    ModelClient, ModelCommandReviewer, ModelReviewerConfig, NewBoardPost, NoopEventSink,
+    OpenAiConfig, OpenAiResponsesAdapter, PathClaim, PostKind, PromptApprovalGate, ReasoningEffort,
+    RetryModelClient, RetryPolicy, ReviewerProvider, RunControl, RunState, SecretRedactor,
+    SessionIdPolicy, ShellExecutor, ShellExecutorConfig, TurnItem, WrapperExecutor,
+    WrapperExecutorConfig, split_shell_words, teardown_executor, validate_gemini_model_name,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use credentials::{
@@ -45,6 +45,8 @@ enum ProviderArg {
     Gemini,
     /// Anthropic Messages API (ANTHROPIC_API_KEY or macOS Keychain)
     Anthropic,
+    /// Generic AFC Turn IR HTTP gateway (AFC_GATEWAY_TOKEN / AFC_GATEWAY_API_KEY env var, or macOS Keychain)
+    Gateway,
 }
 
 impl From<ProviderArg> for CredentialProvider {
@@ -53,6 +55,7 @@ impl From<ProviderArg> for CredentialProvider {
             ProviderArg::Anthropic => Self::Anthropic,
             ProviderArg::Openai => Self::Openai,
             ProviderArg::Gemini => Self::Gemini,
+            ProviderArg::Gateway => Self::Gateway,
         }
     }
 }
@@ -143,7 +146,7 @@ enum Commands {
         charter: Option<PathBuf>,
 
         // --- Hidden plumbing & backwards-compatibility flags ---
-        /// Explicit model provider (`openai`, `gemini`, or `anthropic`; falls back to `AFC_PROVIDER`).
+        /// Explicit model provider (`openai`, `gemini`, `anthropic`, or `gateway`; falls back to `AFC_PROVIDER`).
         #[arg(long, value_enum, hide = true)]
         provider: Option<ProviderArg>,
         /// Legacy alias for `--effort none`.
@@ -182,6 +185,9 @@ enum Commands {
         /// Optional endpoint override (validated strictly by the provider's EndpointPolicy).
         #[arg(long, hide = true)]
         endpoint: Option<String>,
+        /// Caller/run session identifier sent in `GatewayTurnRequest` (`AFC_SESSION_ID` fallback).
+        #[arg(long, hide = true)]
+        session_id: Option<String>,
         /// macOS Keychain service name used when env vars are unset (read-only lookup).
         #[arg(long, default_value = DEFAULT_KEYCHAIN_SERVICE, hide = true)]
         keychain_service: String,
@@ -370,6 +376,8 @@ fn build_provider_client(
     api_key: &str,
     timeout: Duration,
     endpoint: Option<String>,
+    gateway_session_id: Option<&str>,
+    gateway_authority_mode: CharterAuthorityMode,
     max_output_tokens: Option<u32>,
     retries: u32,
     redactor: &SecretRedactor,
@@ -419,6 +427,29 @@ fn build_provider_client(
                 .map_err(|err| format!("invalid Gemini endpoint configuration: {err}"))?;
             Arc::new(adapter)
         }
+        ProviderArg::Gateway => {
+            let ep = endpoint.ok_or_else(|| {
+                "--provider gateway requires --endpoint <URL> (or AFC_ENDPOINT)".to_string()
+            })?;
+            let policy = EndpointPolicy::explicit_https_or_localhost([ep.as_str()])
+                .map_err(|err| format!("invalid gateway endpoint configuration: {err}"))?;
+            let sid = gateway_session_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| format!("afc-run-{}", uuid::Uuid::new_v4()));
+            let mut cfg = GatewayConfig::new(ep, policy, api_key, sid)
+                .with_session_id_policy(SessionIdPolicy::non_empty_ascii(200))
+                .with_authority_mode(gateway_authority_mode)
+                .with_timeout(timeout);
+            if let Some(tokens) = max_output_tokens {
+                cfg = cfg.with_default_max_output_tokens(tokens);
+            }
+            Arc::new(
+                GatewayAdapter::new(cfg)
+                    .map_err(|err| format!("invalid gateway adapter configuration: {err}"))?,
+            )
+        }
     };
     if retries > 0 {
         let mut client = RetryModelClient::new(base, RetryPolicy::new(retries));
@@ -456,6 +487,7 @@ async fn run_live(
     exec_teardown_endpoint: Option<String>,
     retries: u32,
     endpoint: Option<String>,
+    session_id: Option<String>,
     reviewer_provider: Option<ProviderArg>,
     reviewer_model: Option<String>,
     reviewer_effort: Option<EffortArg>,
@@ -514,54 +546,70 @@ async fn run_live(
     if let Some(token) = &exec_token {
         redactor.register_secret(token.clone());
     }
-    let charter = load_charter(charter_path.as_deref(), &model)?;
-    if !charter.permits_model(&model) {
-        return Err(format!(
-            "model '{model}' is not permitted by charter '{}' revision '{}'",
-            charter.id, charter.revision
-        ));
-    }
-
-    let reviewer =
-        if let (Some(rev_provider), Some(rev_model)) = (reviewer_provider, reviewer_model) {
-            let credential = resolve_provider_credential(rev_provider.into(), &cred_options)?;
-            redactor.register_secret(credential.secret.clone());
-            let rev_provider = match rev_provider {
-                ProviderArg::Anthropic => ReviewerProvider::Anthropic,
-                ProviderArg::Openai => ReviewerProvider::Openai,
-                ProviderArg::Gemini => ReviewerProvider::Gemini,
-            };
-            let mut config = ModelReviewerConfig::new(rev_provider, rev_model, credential.secret);
-            config.effort = match reviewer_effort {
-                Some(eff) => eff.into_reasoning_effort(),
-                None => effort,
-            };
-            config.timeout = Duration::from_secs(timeout_secs);
-            config.retries = RetryPolicy::new(retries);
-            if let Some(endpoint) = reviewer_endpoint {
-                config.endpoint = endpoint;
-            }
-            let reviewer = ModelCommandReviewer::new(
-                config,
-                charter.clone(),
-                cwd.to_string_lossy(),
-                redactor.clone(),
-            )
-            .map_err(|e| {
-                format!(
-                    "invalid reviewer configuration: {}",
-                    redactor.redact(&e.to_string())
-                )
-            })?;
-            let reviewer = if json_output || quiet {
-                reviewer
-            } else {
-                reviewer.with_observer(|line| eprintln!("{line}"))
-            };
-            Some(Arc::new(reviewer))
+    let (authority_mode, loaded_charter) =
+        if provider == ProviderArg::Gateway && charter_path.is_none() {
+            (CharterAuthorityMode::ServerResolved, None)
         } else {
-            None
+            let charter = load_charter(charter_path.as_deref(), &model)?;
+            if !charter.permits_model(&model) {
+                return Err(format!(
+                    "model '{model}' is not permitted by charter '{}' revision '{}'",
+                    charter.id, charter.revision
+                ));
+            }
+            (CharterAuthorityMode::ClientBundled, Some(charter))
         };
+
+    let reviewer = if let (Some(rev_provider), Some(rev_model)) =
+        (reviewer_provider, reviewer_model)
+    {
+        let rev_provider_enum = match rev_provider {
+            ProviderArg::Anthropic => ReviewerProvider::Anthropic,
+            ProviderArg::Openai => ReviewerProvider::Openai,
+            ProviderArg::Gemini => ReviewerProvider::Gemini,
+            ProviderArg::Gateway => {
+                return Err(
+                        "--reviewer-provider does not support 'gateway'; specify openai, gemini, or anthropic"
+                            .to_string(),
+                    );
+            }
+        };
+        let credential = resolve_provider_credential(rev_provider.into(), &cred_options)?;
+        redactor.register_secret(credential.secret.clone());
+        let mut config = ModelReviewerConfig::new(rev_provider_enum, rev_model, credential.secret);
+        config.effort = match reviewer_effort {
+            Some(eff) => eff.into_reasoning_effort(),
+            None => effort,
+        };
+        config.timeout = Duration::from_secs(timeout_secs);
+        config.retries = RetryPolicy::new(retries);
+        if let Some(endpoint) = reviewer_endpoint {
+            config.endpoint = endpoint;
+        }
+        let reviewer_charter = loaded_charter
+            .clone()
+            .unwrap_or_else(|| default_live_charter(&model));
+        let reviewer = ModelCommandReviewer::new(
+            config,
+            reviewer_charter,
+            cwd.to_string_lossy(),
+            redactor.clone(),
+        )
+        .map_err(|e| {
+            format!(
+                "invalid reviewer configuration: {}",
+                redactor.redact(&e.to_string())
+            )
+        })?;
+        let reviewer = if json_output || quiet {
+            reviewer
+        } else {
+            reviewer.with_observer(|line| eprintln!("{line}"))
+        };
+        Some(Arc::new(reviewer))
+    } else {
+        None
+    };
 
     let timeout = Duration::from_secs(timeout_secs);
     let model_client = build_provider_client(
@@ -570,6 +618,8 @@ async fn run_live(
         &api_key,
         timeout,
         endpoint,
+        session_id.as_deref(),
+        authority_mode,
         max_output_tokens,
         retries,
         &redactor,
@@ -648,7 +698,7 @@ async fn run_live(
     let control = RunControl::new();
     let mut runner = CodeSpaceRunner::new(&cwd, &model, model_client, approval)
         .with_max_exec_timeout(max_exec_timeout)
-        .with_charter(charter, CharterAuthorityMode::ClientBundled)
+        .with_authority_mode(authority_mode)
         .with_redactor(redactor.clone())
         .with_event_sink(event_sink)
         .with_max_steps(max_steps)
@@ -656,6 +706,9 @@ async fn run_live(
         .with_allowed_paths(guards_and_board.allow_paths)
         .with_worktree(guards_and_board.worktree)
         .with_control(control.clone());
+    if let Some(charter) = loaded_charter {
+        runner = runner.with_charter(charter, authority_mode);
+    }
 
     if let Some(exec) = custom_executor {
         runner = runner.with_executor(exec);
@@ -743,6 +796,8 @@ fn build_env_secret_redactor() -> SecretRedactor {
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
         "ANTHROPIC_API_KEY",
+        "AFC_GATEWAY_TOKEN",
+        "AFC_GATEWAY_API_KEY",
         "AFC_EXEC_TOKEN",
     ] {
         if let Ok(val) = std::env::var(var) {
@@ -1169,13 +1224,14 @@ fn print_quiet_summary(state: &RunState, redactor: Option<&SecretRedactor>) {
     println!("{}", format_quiet_summary(state, redactor));
 }
 
-const VALID_PROVIDERS: &str = "openai, gemini, anthropic";
+const VALID_PROVIDERS: &str = "openai, gemini, anthropic, gateway";
 
 fn parse_provider_name(raw: &str) -> Option<ProviderArg> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "openai" => Some(ProviderArg::Openai),
         "gemini" => Some(ProviderArg::Gemini),
         "anthropic" => Some(ProviderArg::Anthropic),
+        "gateway" => Some(ProviderArg::Gateway),
         _ => None,
     }
 }
@@ -1251,7 +1307,42 @@ fn resolve_model_spec(
         }
     };
 
-    // 2. Extract optional `<provider>/` prefix when `<provider>` is one of openai|gemini|anthropic.
+    let resolve_effort_and_wire = |model_body: &str| -> (String, Option<ReasoningEffort>) {
+        if cli_no_effort {
+            (model_body.to_string(), None)
+        } else if let Some(explicit_eff) = cli_effort {
+            (model_body.to_string(), explicit_eff.into_reasoning_effort())
+        } else {
+            let (base, parsed_eff) = split_effort_suffix(model_body);
+            (
+                base.to_string(),
+                parsed_eff.unwrap_or(Some(ReasoningEffort::Medium)),
+            )
+        }
+    };
+
+    // Gateway mode preserves compound `<upstream>/<model>` rate-card IDs (e.g. `openai/gpt-5.5`
+    // or `google/gemini-2.5-pro`) intact on the wire while still supporting an optional leading
+    // `gateway/` prefix and trailing effort suffixes.
+    let is_gateway_target = cli_provider == Some(ProviderArg::Gateway)
+        || (cli_provider.is_none()
+            && env_provider.as_deref().and_then(parse_provider_name) == Some(ProviderArg::Gateway));
+    if is_gateway_target {
+        let after_gateway = match raw_model.split_once('/') {
+            Some((maybe_gw, rest)) if maybe_gw.trim().eq_ignore_ascii_case("gateway") => {
+                let rest = rest.trim();
+                if rest.is_empty() {
+                    return Err("--model must be a non-empty model identifier".to_string());
+                }
+                rest
+            }
+            _ => raw_model.as_str(),
+        };
+        let (wire_model, effort) = resolve_effort_and_wire(after_gateway);
+        return Ok((ProviderArg::Gateway, wire_model, effort));
+    }
+
+    // 2. Extract optional `<provider>/` prefix when `<provider>` is one of openai|gemini|anthropic|gateway.
     let (prefix_provider, after_prefix) = match raw_model.split_once('/') {
         Some((maybe_prov, rest)) => match parse_provider_name(maybe_prov) {
             Some(p) => {
@@ -1268,20 +1359,7 @@ fn resolve_model_spec(
 
     // 3. Resolve effort: explicit `--effort` / `--no-effort` keeps the model name literal
     //    (acting as an escape hatch for any wire model ending in `-high` etc.).
-    let (wire_model, effort) = if cli_no_effort {
-        (after_prefix.to_string(), None)
-    } else if let Some(explicit_eff) = cli_effort {
-        (
-            after_prefix.to_string(),
-            explicit_eff.into_reasoning_effort(),
-        )
-    } else {
-        let (base, parsed_eff) = split_effort_suffix(after_prefix);
-        (
-            base.to_string(),
-            parsed_eff.unwrap_or(Some(ReasoningEffort::Medium)),
-        )
-    };
+    let (wire_model, effort) = resolve_effort_and_wire(after_prefix);
 
     // 4. Resolve provider fail-closed (CLI flags & CLI `provider/` prefix override AFC_PROVIDER).
     if let (Some(flag_p), Some(pref_p)) = (cli_provider, prefix_provider)
@@ -1296,7 +1374,10 @@ fn resolve_model_spec(
     let provider = if let Some(flag_p) = cli_provider {
         flag_p
     } else if let Some(pref_p) = prefix_provider {
-        if !model_from_cli && let Some(raw_env_p) = &env_provider {
+        if !model_from_cli
+            && let Some(raw_env_p) = &env_provider
+            && !raw_env_p.trim().is_empty()
+        {
             let env_p = parse_provider_name(raw_env_p).ok_or_else(|| {
                 format!("invalid AFC_PROVIDER value: valid providers are {VALID_PROVIDERS}")
             })?;
@@ -1308,7 +1389,7 @@ fn resolve_model_spec(
             }
         }
         pref_p
-    } else if let Some(raw_env_p) = env_provider {
+    } else if let Some(raw_env_p) = env_provider.filter(|s| !s.trim().is_empty()) {
         parse_provider_name(&raw_env_p).ok_or_else(|| {
             format!("invalid AFC_PROVIDER value: valid providers are {VALID_PROVIDERS}")
         })?
@@ -1464,6 +1545,7 @@ async fn main() -> ExitCode {
             exec_teardown_endpoint,
             retries,
             endpoint,
+            session_id,
             keychain_service,
             no_keychain,
             task,
@@ -1501,6 +1583,12 @@ async fn main() -> ExitCode {
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
             });
+            let session_id = session_id.or_else(|| {
+                std::env::var("AFC_SESSION_ID")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
             run_live(
                 provider,
                 wire_model,
@@ -1523,6 +1611,7 @@ async fn main() -> ExitCode {
                 exec_teardown_endpoint,
                 retries,
                 endpoint,
+                session_id,
                 reviewer_provider,
                 reviewer_model,
                 reviewer_effort,
@@ -1685,6 +1774,116 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("conflicting provider"), "{err}");
+
+        // Gateway mode preserves compound `<upstream>/<model>` rate-card IDs on the wire.
+        let (p, m, e) = resolve_model_spec(
+            Some(ProviderArg::Gateway),
+            Some("openai/gpt-5.5-high".into()),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(p, ProviderArg::Gateway);
+        assert_eq!(m, "openai/gpt-5.5");
+        assert_eq!(e, Some(ReasoningEffort::High));
+
+        let (p, m, e) = resolve_model_spec(
+            None,
+            Some("gateway/google/gemini-2.5-pro-low".into()),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(p, ProviderArg::Gateway);
+        assert_eq!(m, "google/gemini-2.5-pro");
+        assert_eq!(e, Some(ReasoningEffort::Low));
+    }
+
+    #[test]
+    fn build_provider_client_wires_gateway_adapter_and_enforces_https_or_localhost() {
+        let redactor = SecretRedactor::with_secrets(["gw-secret-token"]);
+
+        // Missing endpoint fails closed.
+        let err = match build_provider_client(
+            ProviderArg::Gateway,
+            "openai/gpt-5.5",
+            "gw-secret-token",
+            Duration::from_secs(30),
+            None,
+            Some("session-abc-123"),
+            CharterAuthorityMode::ServerResolved,
+            None,
+            0,
+            &redactor,
+            true,
+        ) {
+            Ok(_) => panic!("expected missing endpoint error"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("--provider gateway requires --endpoint"),
+            "{err}"
+        );
+
+        // Remote plain HTTP is rejected by EndpointPolicy::explicit_https_or_localhost.
+        let err = match build_provider_client(
+            ProviderArg::Gateway,
+            "openai/gpt-5.5",
+            "gw-secret-token",
+            Duration::from_secs(30),
+            Some("http://gateway.example.test/v1/turns".into()),
+            Some("session-abc-123"),
+            CharterAuthorityMode::ServerResolved,
+            None,
+            0,
+            &redactor,
+            true,
+        ) {
+            Ok(_) => panic!("expected plain HTTP rejection"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("invalid gateway endpoint configuration"),
+            "{err}"
+        );
+
+        // Remote HTTPS and loopback HTTP succeed.
+        assert!(
+            build_provider_client(
+                ProviderArg::Gateway,
+                "openai/gpt-5.5",
+                "gw-secret-token",
+                Duration::from_secs(30),
+                Some("https://gateway.example.test/v1/turns".into()),
+                Some("session-abc-123"),
+                CharterAuthorityMode::ServerResolved,
+                Some(4096),
+                2,
+                &redactor,
+                true,
+            )
+            .is_ok()
+        );
+        assert!(
+            build_provider_client(
+                ProviderArg::Gateway,
+                "google/gemini-2.5-pro",
+                "gw-secret-token",
+                Duration::from_secs(30),
+                Some("http://127.0.0.1:8787/v1/turns".into()),
+                None,
+                CharterAuthorityMode::ServerResolved,
+                None,
+                0,
+                &redactor,
+                true,
+            )
+            .is_ok()
+        );
     }
 
     #[test]
