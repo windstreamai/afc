@@ -12,6 +12,16 @@ When daily feature work runs on `gemini-4-neon` (or `gpt-6-astra`), spare Claude
   </a>
 </p>
 
+<p>
+  <a href="https://x.com/JinjingLiang/status/2130447688567279719">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/jinjing-codex-scope-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="assets/jinjing-codex-scope-light.png">
+      <img alt="Jinjing Liang (@JinjingLiang): To be fair, btw, Codex has a hand in the 7k line PR lol. It's true it can expand the scope." src="assets/jinjing-codex-scope-light.png" width="560">
+    </picture>
+  </a>
+</p>
+
 ## Reference: `afc` Pattern
 
 ```bash
@@ -37,7 +47,7 @@ show me before/after `git diff --shortstat` plus key structural cuts so I can pi
 - **Lock the behavioral tests:** *"Add `--allow-path src/**` so Fable must pass the exact test suite our builder wrote under `tests/**` without weakening assertions."*
 - **Neon daily, Fable pre-merge:** *"Iterate fast on the feature in `gemini-4-neon`, then spend spare Claude usage on one `claude-fable-5-2-high` compression pass per PR."*
 - **Fallback when Fable isn't enabled:** *"Run the same compression pass with `-m claude-opus-5-5-high` and compare net LOC deleted."*
-- **Audit behavioral parity:** *"Run `-m gpt-6.1-sol --read-only` to compare `compress/<branch>` against the original branch for any dropped edge cases before swapping."*
+- **Audit behavioral parity:** *"Run `-m gpt-6.1-sol --read-only` to compare `compress/<branch>` against the original branch for any dropped edge cases before swapping (see [Anti-Scope-Creep Review Loops](anti-scope-creep-review.md) to stop the 7k-line expansion up front)."*
 
 ---
 
