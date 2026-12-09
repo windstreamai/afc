@@ -175,6 +175,7 @@ afc run -m gemini-4-carbon \
 
 Ready-to-run multi-model and operational recipes live in [`cookbook/`](cookbook/README.md):
 
+- [**Real-Time Anti-Sandbagging Monitor**](cookbook/anti-sandbagging-monitor.md) — pair your preferred working model with a live `gemini-4-neon` watchdog over `.events.jsonl` and `afc board` to catch polling/`sleep` loops and course-correct mid-flight.
 - [**Board-Coordinated Parallel Swarms**](cookbook/board-coordinated-swarm.md) — fan out `--read-only` `gemini-4-hydrogen-low` scouts and `--worktree --allow-path` slice builders coordinating mid-flight over `afc board`.
 - [**The Chainsaw & The Lead**](cookbook/chainsaw-and-lead.md) — pair `gemini-4-neon` (aggressive simplifier), `claude-fable-5-2` (Lead Architect), and `gpt-6-astra` (builder) in a single `afc` pipeline.
 - [**The Builder & The Polisher**](cookbook/builder-and-polisher.md) — build a complete, tested v1 with `gpt-6-astra` or `claude-sonnet-5-5`, then hand it to `gemini-4-neon` to polish performance, UI, and copy.

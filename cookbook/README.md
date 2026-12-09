@@ -6,6 +6,7 @@ Each recipe anchors on the concise **`afc` Reference Pattern**, followed by a co
 
 | Recipe | What it shows | Providers / Tools |
 | --- | --- | --- |
+| [**Real-Time Anti-Sandbagging Monitor**](anti-sandbagging-monitor.md) | Pair your preferred builder with a live `gemini-4-neon` watchdog over `.events.jsonl` + `afc board` to catch polling/`sleep` sandbagging and redirect mid-flight | Gemini (`gemini-4-neon`) + any working model + `afc board` |
 | [**Board-Coordinated Parallel Swarms**](board-coordinated-swarm.md) | Fan out `--read-only` `gemini-4-hydrogen-low` scouts and `--worktree --allow-path` slice builders over `afc board` with live mid-flight `@mention` updates | Gemini + Anthropic / OpenAI + `afc board` |
 | [**The Multi-Model Design Panel**](design-panel.md) | Fan out 3 `--read-only` panelists in parallel (`gemini-4-neon`, `gpt-6-astra`, `claude-fable-5-2`), then review agreements, disagreements, and tradeoffs together | Gemini + OpenAI + Anthropic |
 | [**The Chainsaw & The Lead**](chainsaw-and-lead.md) | Pair an aggressive simplifier (`gemini-4-neon`), a Lead Architect (`claude-fable-5-2`), and a decisive builder (`gpt-6-astra`) | Gemini + Anthropic + OpenAI |
