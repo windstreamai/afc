@@ -19,6 +19,7 @@ pub mod fixture;
 pub mod gateway;
 pub mod gemini;
 pub mod handler;
+pub mod lease;
 pub mod openai;
 pub mod retry;
 pub mod reviewer;
@@ -27,6 +28,11 @@ pub mod transport;
 pub use exec_gateway::{
     DEFAULT_EXEC_HTTP_GRACE, EXEC_CONTRACT_VERSION, ExecGateway, ExecGatewayConfig,
     ExecGatewayRequest, ExecGatewayResponse, ExecTeardownResponse,
+};
+pub use lease::{
+    AdmittedExecLease, AdmittedRunLease, CompleteRunLeaseRequest, DEFAULT_LEASE_TIMEOUT,
+    OpenExecLeaseRequest, OpenRunLeaseRequest, RunLeaseClient, RunLeaseClientConfig,
+    RunSettlementState,
 };
 
 pub use fixture::{FixtureAdapter, FixtureTurn};
@@ -52,8 +58,8 @@ pub use openai::{
 };
 pub use retry::{RetryModelClient, RetryPolicy};
 pub use transport::{
-    BoxFuture, EndpointPolicy, HttpRequest, HttpResponse, HttpTransport, ReqwestTransport,
-    TransportError,
+    BoxFuture, EndpointPolicy, HeaderAlertCallback, HttpRequest, HttpResponse, HttpTransport,
+    ReqwestTransport, TransportError, notify_response_alerts, validate_http_header,
 };
 
 pub use reviewer::{

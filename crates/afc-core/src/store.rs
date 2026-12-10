@@ -174,6 +174,9 @@ pub struct RunState {
     pub finish: Option<FinishPayload>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Optional gateway-issued Ed25519 run settlement receipt attached when a leased run closes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_receipt: Option<serde_json::Value>,
 }
 
 /// Sequenced event entry persisted to the append-only JSONL event log.
@@ -280,16 +283,38 @@ impl JsonRunStore {
     }
 }
 
+impl RunState {
+    /// Serializes this [`RunState`] to a redacted [`serde_json::Value`], preserving public signed
+    /// fields (such as `session_id`) inside cryptographic `run_receipt` payloads while scrubbing
+    /// all active secrets and credential token prefixes across every string leaf.
+    pub fn to_redacted_json_value(
+        &self,
+        redactor: &SecretRedactor,
+    ) -> AfcResult<serde_json::Value> {
+        let mut value = serde_json::to_value(self).map_err(|err| {
+            AfcError::InvalidProtocol(format!("failed to serialize run snapshot: {err}"))
+        })?;
+        let mut signed_receipt = value
+            .as_object_mut()
+            .and_then(|obj| obj.remove("run_receipt"));
+        redactor.redact_json_value(&mut value);
+        if let Some(ref mut receipt_val) = signed_receipt {
+            redactor.redact_json_strings_only(receipt_val);
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("run_receipt".to_string(), signed_receipt.unwrap());
+            }
+        }
+        Ok(value)
+    }
+}
+
 #[async_trait]
 impl RunStore for JsonRunStore {
     async fn save_snapshot(&self, state: &RunState) -> AfcResult<()> {
         Self::validate_run_id(&state.id)?;
         fs::create_dir_all(&self.root_dir).await?;
 
-        let mut value = serde_json::to_value(state).map_err(|err| {
-            AfcError::InvalidProtocol(format!("failed to serialize run snapshot: {err}"))
-        })?;
-        self.redactor.redact_json_value(&mut value);
+        let value = state.to_redacted_json_value(&self.redactor)?;
         let redacted = serde_json::to_string_pretty(&value).map_err(|err| {
             AfcError::InvalidProtocol(format!("failed to format redacted run snapshot: {err}"))
         })?;
@@ -367,5 +392,70 @@ impl RunStore for MemoryRunStore {
     async fn append_event(&self, record: &RunEventRecord) -> AfcResult<()> {
         self.events.lock().unwrap().push(record.clone());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn json_run_store_preserves_signed_run_receipt_fields_while_scrubbing_tokens() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let leaked_token = ["ws_run_", "eyJ2IjoxfQ.synthetic_sig_123456"].concat();
+        let store = JsonRunStore::with_redactor(dir.path(), SecretRedactor::new());
+
+        let receipt = json!({
+            "receipt_version": "1.0",
+            "run_id": "airun_test_01",
+            "session_id": "sess_public_correlation_01",
+            "line_items": {
+                "model": { "turns": 2, "total": { "units": "15000", "usd": "$0.0125" } },
+                "execution": { "leases": 1, "total": { "units": "33000", "usd": "$0.0275" } }
+            },
+            "receipt_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "signature": {
+                "alg": "Ed25519",
+                "kid": "receipt-test-2026-12",
+                "sig": "dGVzdC1lZDI1NTE5LXNpZ25hdHVyZS1iYXNlNjQtcGF5bG9hZA=="
+            },
+            "debug_note": format!("leaked={leaked_token}")
+        });
+
+        let state = RunState {
+            version: RUN_STATE_VERSION,
+            id: "run_store_receipt_test".to_string(),
+            cwd: ".".to_string(),
+            model: "openai/gpt-6.1-sol".to_string(),
+            reasoning_effort: None,
+            charter_receipt: None,
+            status: RunStatus::Completed,
+            steps: 2,
+            channels: PromptChannels::without_charter("protocol", None),
+            items: Vec::new(),
+            receipts: Vec::new(),
+            reviews: Vec::new(),
+            finish: None,
+            error: None,
+            run_receipt: Some(receipt),
+        };
+
+        store.save_snapshot(&state).await.expect("save snapshot");
+        let loaded = store
+            .load_snapshot("run_store_receipt_test")
+            .await
+            .expect("load snapshot");
+
+        let saved_receipt = loaded.run_receipt.expect("run_receipt preserved");
+        assert_eq!(
+            saved_receipt["session_id"], "sess_public_correlation_01",
+            "public signed session_id field inside run_receipt must not be clobbered"
+        );
+        assert_eq!(
+            saved_receipt["signature"]["sig"],
+            "dGVzdC1lZDI1NTE5LXNpZ25hdHVyZS1iYXNlNjQtcGF5bG9hZA=="
+        );
+        assert_eq!(saved_receipt["debug_note"], "leaked=ws_run_[REDACTED]");
     }
 }

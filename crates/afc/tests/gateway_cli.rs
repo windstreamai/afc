@@ -112,6 +112,7 @@ async fn afc_run_gateway_provider_executes_server_resolved_turns_and_redacts_tok
             let resp = GatewayTurnResponse {
                 contract_version: "afc.code.turn.v1".to_string(),
                 model: "openai/gpt-5.5".to_string(),
+                confirmed_model: None,
                 provider: "openai".to_string(),
                 stop_reason: StopReason::Completed,
                 items,

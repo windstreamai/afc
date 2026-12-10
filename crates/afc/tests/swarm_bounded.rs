@@ -881,6 +881,7 @@ async fn tool_choice_finish_only_wire_encoding_across_all_adapters_and_gateway()
         model: "gemini-4-hydrogen".into(),
         channels: req.channels,
         items: req.items,
+        tools: None,
         max_output_tokens: 1024,
         reasoning_effort: Some(ReasoningEffort::Medium),
         tool_choice: Some(ToolChoicePolicy::FinishOnly),

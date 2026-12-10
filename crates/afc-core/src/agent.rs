@@ -27,7 +27,7 @@ use crate::ir::{
     CharterReceiptRef, CodeToolCall, PromptChannels, ReasoningEffort, Role, ToolChoicePolicy,
     TurnItem, TurnRequest, TurnResponse,
 };
-use crate::protocol::{parse_turn_output, validate_channels, validate_history};
+use crate::protocol::{models_match, parse_turn_output, validate_channels, validate_history};
 use crate::store::{
     AdvisoryReview, AgentEvent, RUN_STATE_VERSION, RecordedReview, RunEventRecord, RunState,
     RunStatus, RunStore, TurnReceipt,
@@ -605,6 +605,7 @@ async fn run_code_agent_inner(
         reviews: Vec::new(),
         finish: None,
         error: None,
+        run_receipt: None,
     };
 
     let mut event_seq: u64 = 0;
@@ -710,7 +711,7 @@ async fn run_code_agent_inner(
         }
 
         // Fail-closed model confirmation: never accept a silent model substitution.
-        if response.model != options.model {
+        if !models_match(&options.model, &response.model) {
             let err = AfcError::ModelMismatch {
                 requested: options.model.clone(),
                 returned: response.model,

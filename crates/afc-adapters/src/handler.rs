@@ -16,9 +16,9 @@ use std::sync::Arc;
 
 use afc_charter::{CharterSpec, ComposedChannels, PromptComposer};
 use afc_core::{
-    AfcError, AfcResult, CONTRACT_VERSION, CharterReceiptRef, PromptChannels, ReasoningEffort,
-    StopReason, TokenUsage, ToolChoicePolicy, TurnItem, async_trait, parse_turn_output,
-    validate_channels, validate_history,
+    AfcError, AfcResult, CONTRACT_VERSION, CharterReceiptRef, FINISH_TOOL_NAME, PromptChannels,
+    ReasoningEffort, StopReason, TokenUsage, ToolChoicePolicy, TurnItem, async_trait, models_match,
+    parse_turn_output, validate_channels, validate_history,
 };
 use serde::{Deserialize, Serialize};
 
@@ -400,13 +400,25 @@ where
             project_context: composed.project_context,
         };
 
+        let inferred_tool_choice = wire.tool_choice.or_else(|| {
+            let tools = wire.tools.as_ref()?;
+            if tools.len() == 1
+                && tools[0].get("name").and_then(serde_json::Value::as_str)
+                    == Some(FINISH_TOOL_NAME)
+            {
+                Some(ToolChoicePolicy::FinishOnly)
+            } else {
+                None
+            }
+        });
+
         let completion_input = ModelCompletionInput {
             model: wire.model.clone(),
             channels: authoritative_channels,
             items: wire.items,
             max_output_tokens: wire.max_output_tokens,
             reasoning_effort: wire.reasoning_effort,
-            tool_choice: wire.tool_choice,
+            tool_choice: inferred_tool_choice,
             metadata: wire.metadata,
         };
 
@@ -425,7 +437,7 @@ where
             return afc_error_response(&err);
         }
 
-        if completion.model != wire.model {
+        if !models_match(&wire.model, &completion.model) {
             return structured_error(
                 502,
                 "model_mismatch",
@@ -458,9 +470,11 @@ where
             );
         }
 
+        let confirmed_model = (completion.model != wire.model).then(|| completion.model.clone());
         let response_body = GatewayTurnResponse {
             contract_version: CONTRACT_VERSION.to_string(),
-            model: completion.model,
+            model: wire.model,
+            confirmed_model,
             provider: completion.provider,
             stop_reason: completion.stop_reason,
             items: completion.items,

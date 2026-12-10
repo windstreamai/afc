@@ -34,33 +34,37 @@ const SECRET_KEY_FRAGMENTS: &[&str] = &[
     "signing_key",
 ];
 
-/// Bare credential prefixes and their minimum payload length after the prefix.
-const TOKEN_PREFIXES: &[(&str, usize, bool)] = &[
-    // (prefix, min_tail_len, allow_hyphens_in_tail)
-    ("github_pat_", 20, false),
-    ("ghp_", 20, false),
-    ("gho_", 20, false),
-    ("ghu_", 20, false),
-    ("ghs_", 20, false),
-    ("ghr_", 20, false),
-    ("npm_", 20, false),
-    ("sk-proj-", 16, true),
-    ("sk-ant-", 16, true),
-    ("sk-", 16, true),
-    ("glpat-", 16, true),
-    ("xoxb-", 16, true),
-    ("xoxp-", 16, true),
-    ("xoxa-", 16, true),
-    ("xoxo-", 16, true),
-    ("xoxs-", 16, true),
-    ("xoxr-", 16, true),
-    ("sk_live_", 10, false),
-    ("sk_test_", 10, false),
-    ("rk_live_", 10, false),
-    ("rk_test_", 10, false),
-    ("AKIA", 16, false),
-    ("ASIA", 16, false),
-    ("AIza", 30, true),
+/// Bare credential prefixes and their tail matching rules:
+/// `(prefix, min_tail_len, allow_hyphens_in_tail, allow_internal_dot, require_token_entropy)`.
+const TOKEN_PREFIXES: &[(&str, usize, bool, bool, bool)] = &[
+    ("github_pat_", 20, false, false, false),
+    ("ghp_", 20, false, false, false),
+    ("gho_", 20, false, false, false),
+    ("ghu_", 20, false, false, false),
+    ("ghs_", 20, false, false, false),
+    ("ghr_", 20, false, false, false),
+    ("npm_", 20, false, false, false),
+    ("sk-proj-", 16, true, false, false),
+    ("sk-ant-", 16, true, false, false),
+    ("sk-", 16, true, false, false),
+    ("glpat-", 16, true, false, false),
+    ("xoxb-", 16, true, false, false),
+    ("xoxp-", 16, true, false, false),
+    ("xoxa-", 16, true, false, false),
+    ("xoxo-", 16, true, false, false),
+    ("xoxs-", 16, true, false, false),
+    ("xoxr-", 16, true, false, false),
+    ("sk_live_", 10, false, false, false),
+    ("sk_test_", 10, false, false, false),
+    ("rk_live_", 10, false, false, false),
+    ("rk_test_", 10, false, false, false),
+    ("ws_exec_", 8, true, true, false),
+    ("ws_run_", 8, true, true, false),
+    ("wso_", 8, true, true, false),
+    ("ws_", 8, true, true, true),
+    ("AKIA", 16, false, false, false),
+    ("ASIA", 16, false, false, false),
+    ("AIza", 30, true, false, false),
 ];
 
 /// Returns `true` if `name` looks like a secret-bearing environment variable,
@@ -246,6 +250,34 @@ impl SecretRedactor {
                     } else {
                         self.redact_json_value(&mut v);
                     }
+                    map.insert(redacted_key, v);
+                }
+            }
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+            }
+        }
+    }
+
+    /// Recursively scrubs registered active secrets and credential token patterns from
+    /// all JSON string leaves without replacing non-secret values purely by key name
+    /// (preserving public signed metadata fields such as `session_id` inside cryptographic
+    /// receipts).
+    pub fn redact_json_strings_only(&self, value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::String(s) => {
+                *s = self.redact(s);
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    self.redact_json_strings_only(item);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                let entries: Vec<(String, serde_json::Value)> =
+                    std::mem::take(map).into_iter().collect();
+                for (k, mut v) in entries {
+                    let redacted_key = self.redact(&k);
+                    self.redact_json_strings_only(&mut v);
                     map.insert(redacted_key, v);
                 }
             }
@@ -680,21 +712,35 @@ fn redact_prefixed_tokens(input: &str) -> String {
     while i < bytes.len() {
         if is_token_boundary_before(bytes, i) {
             let mut matched = None;
-            for &(prefix, min_tail_len, allow_hyphen) in TOKEN_PREFIXES {
+            for &(prefix, min_tail_len, allow_hyphen, allow_internal_dot, require_entropy) in
+                TOKEN_PREFIXES
+            {
                 if input[i..].starts_with(prefix) {
                     let tail_start = i + prefix.len();
                     let mut end = tail_start;
                     while end < bytes.len() {
                         let b = bytes[end];
-                        let ok =
+                        let is_base_char =
                             b.is_ascii_alphanumeric() || b == b'_' || (allow_hyphen && b == b'-');
-                        if !ok {
+                        let is_internal_dot = allow_internal_dot
+                            && b == b'.'
+                            && end > tail_start
+                            && end + 1 < bytes.len()
+                            && (bytes[end + 1].is_ascii_alphanumeric()
+                                || bytes[end + 1] == b'_'
+                                || (allow_hyphen && bytes[end + 1] == b'-'));
+                        if !(is_base_char || is_internal_dot) {
                             break;
                         }
                         end += 1;
                     }
-                    let tail_len = end - tail_start;
-                    if tail_len >= min_tail_len {
+                    let tail = &input[tail_start..end];
+                    let entropy_ok = !require_entropy
+                        || tail.bytes().any(|b| {
+                            b.is_ascii_digit() || b.is_ascii_uppercase() || b == b'-' || b == b'.'
+                        })
+                        || (!tail.contains('_') && tail.len() >= 16);
+                    if tail.len() >= min_tail_len && entropy_ok {
                         matched = Some((prefix, end));
                         break;
                     }
@@ -714,4 +760,34 @@ fn redact_prefixed_tokens(input: &str) -> String {
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrubs_ws_api_and_lease_token_prefixes_without_mangling_identifiers() {
+        let redactor = SecretRedactor::new();
+        let api_tok = ["ws_", "test_9f8e7d6c5b4a3210abcdef"].concat();
+        let org_tok = ["wso_", "test_org_token_123456"].concat();
+        let run_tok = ["ws_run_", "eyJ2IjoxLCJydW5faWQiOiJyMSJ9.abc123_DEF-456"].concat();
+        let exec_tok = ["ws_exec_", "eyJ2IjoxLCJsZWFzZV9pZCI6ImwxIn0.sig_789-xyz"].concat();
+
+        let sample = format!(
+            "api={api_tok} org={org_tok} run={run_tok}. exec={exec_tok} keep=ws_path keep2=ws_session_id"
+        );
+        let scrubbed = redactor.redact(&sample);
+
+        assert!(!scrubbed.contains("9f8e7d6c5b4a3210abcdef"), "{scrubbed}");
+        assert!(!scrubbed.contains("test_org_token_123456"), "{scrubbed}");
+        assert!(!scrubbed.contains("abc123_DEF-456"), "{scrubbed}");
+        assert!(!scrubbed.contains("sig_789-xyz"), "{scrubbed}");
+        assert!(scrubbed.contains("ws_[REDACTED]"), "{scrubbed}");
+        assert!(scrubbed.contains("wso_[REDACTED]"), "{scrubbed}");
+        assert!(scrubbed.contains("ws_run_[REDACTED]."), "{scrubbed}");
+        assert!(scrubbed.contains("ws_exec_[REDACTED]"), "{scrubbed}");
+        assert!(scrubbed.contains("keep=ws_path"), "{scrubbed}");
+        assert!(scrubbed.contains("keep2=ws_session_id"), "{scrubbed}");
+    }
 }
