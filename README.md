@@ -175,6 +175,7 @@ afc run -m gemini-4-carbon \
 
 Ready-to-run multi-model and operational recipes live in [`cookbook/`](cookbook/README.md):
 
+- [**Observability-Driven Feature Development**](cookbook/observability-driven-development.md) — wire lightweight structured tracing up front (`JSONL` / OpenTelemetry / [`trail`](https://github.com/windstreamai/trail)), then have `afc` query live spans, errors, and latencies while building features.
 - [**Push Judgment into Determinism (`@poteto`'s 7-Layer Stack)**](cookbook/deterministic-codebase-hardening.md) — use `gemini-4-neon` to delete dead legacy code, tighten types/lints, and replace brittle mock unit tests with behavioral and safety checks.
 - [**Real-Time Anti-Sandbagging Monitor**](cookbook/anti-sandbagging-monitor.md) — pair your preferred working model with a live `gemini-4-neon` watchdog over `.events.jsonl` and `afc board` to catch polling/`sleep` loops and course-correct mid-flight.
 - [**Board-Coordinated Parallel Swarms**](cookbook/board-coordinated-swarm.md) — fan out `--read-only` `gemini-4-hydrogen-low` scouts and `--worktree --allow-path` slice builders coordinating mid-flight over `afc board`.
