@@ -516,7 +516,7 @@ mod tests {
             |_svc, _acct| panic!("keychain must not run when --no-keychain is set"),
         )
         .expect_err("must fail closed");
-        assert!(err.contains("WINDSTREAM_API_KEY"), "{err}");
-        assert!(err.contains("--no-keychain"), "{err}");
+        assert!(err.contains("WINDSTREAM_API_KEY"));
+        assert!(err.contains("--no-keychain"));
     }
 }

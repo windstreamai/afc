@@ -476,8 +476,7 @@ async fn afc_run_windstream_auto_selects_and_seals_unified_run_and_sandbox_recei
         assert!(
             !stdout.contains(secret_tail)
                 && !stderr.contains(secret_tail)
-                && !saved_json.contains(secret_tail),
-            "secret tail '{secret_tail}' leaked!"
+                && !saved_json.contains(secret_tail)
         );
     }
 }
