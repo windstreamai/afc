@@ -1,23 +1,26 @@
 mod credentials;
 mod progress;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use afc::{
-    AlwaysApprove, ApprovalGate, BoardPost, BoardStore, CharterAuthorityMode, CharterReceiptRef,
-    CharterSpec, CodeSpaceRunner, CommandExecutor, DEFAULT_TEARDOWN_TIMEOUT, EndpointPolicy,
-    EventSink, ExecGateway, ExecGatewayConfig, FileBoardStore, FixtureAdapter, FixtureTurn,
-    GatewayAdapter, GatewayConfig, GeminiConfig, GeminiGenerateContentAdapter, JsonRunStore,
-    ModelClient, ModelCommandReviewer, ModelReviewerConfig, NewBoardPost, NoopEventSink,
-    OpenAiConfig, OpenAiResponsesAdapter, PathClaim, PostKind, PromptApprovalGate, ReasoningEffort,
-    RetryModelClient, RetryPolicy, ReviewerProvider, RunControl, RunState, SecretRedactor,
-    SessionIdPolicy, ShellExecutor, ShellExecutorConfig, TurnItem, WrapperExecutor,
-    WrapperExecutorConfig, split_shell_words, teardown_executor, validate_gemini_model_name,
+    AdmittedRunLease, AlwaysApprove, ApprovalGate, BoardPost, BoardStore, CharterAuthorityMode,
+    CharterReceiptRef, CharterSpec, CodeSpaceRunner, CommandExecutor, CompleteRunLeaseRequest,
+    DEFAULT_TEARDOWN_TIMEOUT, EndpointPolicy, EventSink, ExecGateway, ExecGatewayConfig,
+    FileBoardStore, FixtureAdapter, FixtureTurn, GatewayAdapter, GatewayConfig, GeminiConfig,
+    GeminiGenerateContentAdapter, HeaderAlertCallback, JsonRunStore, ModelClient,
+    ModelCommandReviewer, ModelReviewerConfig, NewBoardPost, NoopEventSink, OpenAiConfig,
+    OpenAiResponsesAdapter, OpenExecLeaseRequest, OpenRunLeaseRequest, PathClaim, PostKind,
+    PromptApprovalGate, ReasoningEffort, RetryModelClient, RetryPolicy, ReviewerProvider,
+    RunControl, RunLeaseClient, RunLeaseClientConfig, RunSettlementState, RunState, RunStatus,
+    RunStore, SecretRedactor, SessionIdPolicy, ShellExecutor, ShellExecutorConfig, TurnItem,
+    WrapperExecutor, WrapperExecutorConfig, split_shell_words, teardown_executor,
+    validate_gemini_model_name,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use credentials::{
@@ -37,6 +40,10 @@ struct Cli {
     command: Commands,
 }
 
+const DEFAULT_FIRST_PARTY_BASE_URL: &str = "https://ai.windstream.ai";
+const ORG_CONTEXT_HEADER: &str = "x-windstream-organization";
+const ACCOUNT_ALERT_HEADER: &str = "x-ws-account-alert";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum ProviderArg {
     /// OpenAI Responses API (OPENAI_API_KEY env var, or read-only macOS Keychain fallback)
@@ -45,8 +52,10 @@ enum ProviderArg {
     Gemini,
     /// Anthropic Messages API (ANTHROPIC_API_KEY or macOS Keychain)
     Anthropic,
-    /// Generic AFC Turn IR HTTP gateway (AFC_GATEWAY_TOKEN / AFC_GATEWAY_API_KEY env var, or macOS Keychain)
+    /// Generic AFC Turn IR HTTP gateway (AFC_GATEWAY_URL + AFC_GATEWAY_TOKEN, or macOS Keychain)
     Gateway,
+    /// Wind Stream AI & Execution Gateway (WINDSTREAM_API_KEY env var, or macOS Keychain fallback)
+    Windstream,
 }
 
 impl From<ProviderArg> for CredentialProvider {
@@ -56,6 +65,7 @@ impl From<ProviderArg> for CredentialProvider {
             ProviderArg::Openai => Self::Openai,
             ProviderArg::Gemini => Self::Gemini,
             ProviderArg::Gateway => Self::Gateway,
+            ProviderArg::Windstream => Self::Windstream,
         }
     }
 }
@@ -129,8 +139,22 @@ enum Commands {
         agent_name: Option<String>,
         /// Delegate each approved command to a sandbox CLI wrapper (argv-split, no extra host shell),
         /// e.g. `"hourglass exec sbx-1 --"` or `"docker exec -i devbox /bin/bash -c"`.
-        #[arg(long, conflicts_with = "exec_endpoint")]
+        #[arg(long, conflicts_with_all = ["exec_endpoint", "sandbox", "sandbox_provider"])]
         exec_cmd: Option<String>,
+        /// Provision a managed remote sandbox execution lease (`/v1/exec/leases` speaking `afc.exec.v1`)
+        /// and tear it down before run settlement so `RunReceipt` seals both model and execution items.
+        #[arg(
+            long,
+            conflicts_with_all = ["exec_cmd", "exec_endpoint", "worktree", "read_only", "allow_paths"]
+        )]
+        sandbox: bool,
+        /// Managed sandbox execution backend (e.g. `smolmachines`, `modal`, `e2b`, or `auto`; implies `--sandbox`).
+        #[arg(
+            long,
+            value_name = "PROVIDER",
+            conflicts_with_all = ["exec_cmd", "exec_endpoint", "worktree", "read_only", "allow_paths"]
+        )]
+        sandbox_provider: Option<String>,
         /// Maximum number of agent turns before stopping.
         #[arg(long, default_value_t = 20)]
         max_steps: u32,
@@ -146,7 +170,7 @@ enum Commands {
         charter: Option<PathBuf>,
 
         // --- Hidden plumbing & backwards-compatibility flags ---
-        /// Explicit model provider (`openai`, `gemini`, `anthropic`, or `gateway`; falls back to `AFC_PROVIDER`).
+        /// Explicit model provider (`openai`, `gemini`, `anthropic`, `gateway`, or `windstream`; falls back to `AFC_PROVIDER`).
         #[arg(long, value_enum, hide = true)]
         provider: Option<ProviderArg>,
         /// Legacy alias for `--effort none`.
@@ -383,6 +407,43 @@ fn build_provider_client(
     redactor: &SecretRedactor,
     quiet_or_json: bool,
 ) -> Result<Arc<dyn ModelClient>, String> {
+    build_provider_client_with_gateway_opts(
+        provider,
+        model,
+        api_key,
+        timeout,
+        endpoint,
+        None,
+        gateway_session_id,
+        gateway_authority_mode,
+        false,
+        None,
+        None,
+        max_output_tokens,
+        retries,
+        redactor,
+        quiet_or_json,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_provider_client_with_gateway_opts(
+    provider: ProviderArg,
+    model: &str,
+    api_key: &str,
+    timeout: Duration,
+    endpoint: Option<String>,
+    explicit_policy: Option<EndpointPolicy>,
+    gateway_session_id: Option<&str>,
+    gateway_authority_mode: CharterAuthorityMode,
+    finish_only_as_tools_list: bool,
+    org_header: Option<&str>,
+    alert_observer: Option<HeaderAlertCallback>,
+    max_output_tokens: Option<u32>,
+    retries: u32,
+    redactor: &SecretRedactor,
+    quiet_or_json: bool,
+) -> Result<Arc<dyn ModelClient>, String> {
     let base: Arc<dyn ModelClient> = match provider {
         ProviderArg::Anthropic => {
             let mut cfg = afc::AnthropicConfig::new(api_key).with_timeout(timeout);
@@ -427,12 +488,15 @@ fn build_provider_client(
                 .map_err(|err| format!("invalid Gemini endpoint configuration: {err}"))?;
             Arc::new(adapter)
         }
-        ProviderArg::Gateway => {
+        ProviderArg::Gateway | ProviderArg::Windstream => {
             let ep = endpoint.ok_or_else(|| {
                 "--provider gateway requires --endpoint <URL> (or AFC_ENDPOINT)".to_string()
             })?;
-            let policy = EndpointPolicy::explicit_https_or_localhost([ep.as_str()])
-                .map_err(|err| format!("invalid gateway endpoint configuration: {err}"))?;
+            let policy = match explicit_policy {
+                Some(p) => p,
+                None => EndpointPolicy::explicit_https_or_localhost([ep.as_str()])
+                    .map_err(|err| format!("invalid gateway endpoint configuration: {err}"))?,
+            };
             let sid = gateway_session_id
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -441,7 +505,16 @@ fn build_provider_client(
             let mut cfg = GatewayConfig::new(ep, policy, api_key, sid)
                 .with_session_id_policy(SessionIdPolicy::non_empty_ascii(200))
                 .with_authority_mode(gateway_authority_mode)
+                .with_finish_only_as_tools_list(finish_only_as_tools_list)
                 .with_timeout(timeout);
+            if let Some(org) = org_header {
+                cfg = cfg
+                    .with_header(ORG_CONTEXT_HEADER, org)
+                    .map_err(|err| format!("invalid WINDSTREAM_ORG header: {err}"))?;
+            }
+            if let Some(observer) = alert_observer {
+                cfg = cfg.with_header_alert_observer(ACCOUNT_ALERT_HEADER, observer);
+            }
             if let Some(tokens) = max_output_tokens {
                 cfg = cfg.with_default_max_output_tokens(tokens);
             }
@@ -460,6 +533,77 @@ fn build_provider_client(
     } else {
         Ok(base)
     }
+}
+
+enum GatewayTargetMode {
+    DirectTurns { turns_endpoint: String },
+    RunLease { base_url: String },
+}
+
+fn resolve_gateway_target_mode(
+    provider: ProviderArg,
+    endpoint_override: Option<String>,
+    afc_gateway_url: Option<String>,
+    windstream_base_url: Option<String>,
+    sandbox_requested: bool,
+) -> Result<Option<GatewayTargetMode>, String> {
+    match provider {
+        ProviderArg::Windstream => {
+            let base_url = endpoint_override
+                .or(windstream_base_url)
+                .unwrap_or_else(|| DEFAULT_FIRST_PARTY_BASE_URL.to_string());
+            Ok(Some(GatewayTargetMode::RunLease { base_url }))
+        }
+        ProviderArg::Gateway => {
+            if sandbox_requested {
+                let base_url = endpoint_override.or(afc_gateway_url).ok_or_else(|| {
+                    "--sandbox with --provider gateway requires AFC_GATEWAY_URL (or --endpoint <BASE_URL>)"
+                        .to_string()
+                })?;
+                return Ok(Some(GatewayTargetMode::RunLease { base_url }));
+            }
+            if let Some(ep) = endpoint_override {
+                let trimmed = ep.trim().trim_end_matches('/');
+                if trimmed.ends_with("/turns") {
+                    Ok(Some(GatewayTargetMode::DirectTurns { turns_endpoint: ep }))
+                } else {
+                    Ok(Some(GatewayTargetMode::RunLease { base_url: ep }))
+                }
+            } else if let Some(base_url) = afc_gateway_url {
+                Ok(Some(GatewayTargetMode::RunLease { base_url }))
+            } else {
+                Err(
+                    "--provider gateway requires AFC_GATEWAY_URL or --endpoint <URL> (or AFC_ENDPOINT)"
+                        .to_string(),
+                )
+            }
+        }
+        ProviderArg::Openai | ProviderArg::Gemini | ProviderArg::Anthropic => {
+            if sandbox_requested {
+                return Err(
+                    "--sandbox requires --provider windstream (or --provider gateway with AFC_GATEWAY_URL)"
+                        .to_string(),
+                );
+            }
+            Ok(None)
+        }
+    }
+}
+
+fn make_stderr_alert_observer(shared_redactor: Arc<Mutex<SecretRedactor>>) -> HeaderAlertCallback {
+    let seen: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
+    Arc::new(move |msg: &str| {
+        let scrubbed = shared_redactor.lock().unwrap().redact(msg);
+        let trimmed = scrubbed.trim();
+        if !trimmed.is_empty() && seen.lock().unwrap().insert(trimmed.to_string()) {
+            eprintln!("notice: {trimmed}");
+        }
+    })
+}
+
+struct ManagedSandboxOpts {
+    enabled: bool,
+    provider: Option<String>,
 }
 
 struct RunGuardAndBoardOpts {
@@ -482,6 +626,7 @@ async fn run_live(
     max_exec_timeout_secs: u64,
     max_tokens: Option<u64>,
     guards_and_board: RunGuardAndBoardOpts,
+    sandbox_opts: ManagedSandboxOpts,
     exec_cmd: Option<String>,
     exec_endpoint: Option<String>,
     exec_teardown_endpoint: Option<String>,
@@ -515,6 +660,33 @@ async fn run_live(
         ));
     }
 
+    let sandbox_provider = sandbox_opts
+        .provider
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty());
+    let sandbox_requested = sandbox_opts.enabled || sandbox_provider.is_some();
+
+    let afc_gateway_url = std::env::var("AFC_GATEWAY_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let windstream_base_url = std::env::var("WINDSTREAM_BASE_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let windstream_org = std::env::var("WINDSTREAM_ORG")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let gateway_target = resolve_gateway_target_mode(
+        provider,
+        endpoint.clone(),
+        afc_gateway_url,
+        windstream_base_url,
+        sandbox_requested,
+    )?;
+
     let resolved_board = match (guards_and_board.board_path, guards_and_board.agent_name) {
         (Some(path), Some(name)) => {
             let clean_name = afc::validate_agent_name(&name).map_err(|e| e.to_string())?;
@@ -546,9 +718,24 @@ async fn run_live(
     if let Some(token) = &exec_token {
         redactor.register_secret(token.clone());
     }
+
+    let is_run_lease_mode = matches!(gateway_target, Some(GatewayTargetMode::RunLease { .. }));
     let (authority_mode, loaded_charter) =
-        if provider == ProviderArg::Gateway && charter_path.is_none() {
-            (CharterAuthorityMode::ServerResolved, None)
+        if is_run_lease_mode || (provider == ProviderArg::Gateway && charter_path.is_none()) {
+            let preflight_charter = match charter_path.as_deref() {
+                Some(path) => {
+                    let charter = load_charter(Some(path), &model)?;
+                    if !charter.permits_model(&model) {
+                        return Err(format!(
+                            "model '{model}' is not permitted by charter '{}' revision '{}'",
+                            charter.id, charter.revision
+                        ));
+                    }
+                    Some(charter)
+                }
+                None => None,
+            };
+            (CharterAuthorityMode::ServerResolved, preflight_charter)
         } else {
             let charter = load_charter(charter_path.as_deref(), &model)?;
             if !charter.permits_model(&model) {
@@ -567,11 +754,11 @@ async fn run_live(
             ProviderArg::Anthropic => ReviewerProvider::Anthropic,
             ProviderArg::Openai => ReviewerProvider::Openai,
             ProviderArg::Gemini => ReviewerProvider::Gemini,
-            ProviderArg::Gateway => {
+            ProviderArg::Gateway | ProviderArg::Windstream => {
                 return Err(
-                        "--reviewer-provider does not support 'gateway'; specify openai, gemini, or anthropic"
-                            .to_string(),
-                    );
+                    "--reviewer-provider supports only direct providers (openai, gemini, or anthropic)"
+                        .to_string(),
+                );
             }
         };
         let credential = resolve_provider_credential(rev_provider.into(), &cred_options)?;
@@ -611,20 +798,227 @@ async fn run_live(
         None
     };
 
+    let shared_alert_redactor = Arc::new(Mutex::new(redactor.clone()));
+    let alert_observer = make_stderr_alert_observer(Arc::clone(&shared_alert_redactor));
+
     let timeout = Duration::from_secs(timeout_secs);
-    let model_client = build_provider_client(
-        provider,
-        &model,
-        &api_key,
-        timeout,
-        endpoint,
-        session_id.as_deref(),
-        authority_mode,
-        max_output_tokens,
-        retries,
-        &redactor,
-        json_output || quiet,
-    )?;
+    let max_exec_timeout = Duration::from_secs(max_exec_timeout_secs);
+
+    let mut active_lease: Option<(Arc<RunLeaseClient>, AdmittedRunLease)> = None;
+    let mut leased_exec_gateway: Option<Arc<dyn CommandExecutor>> = None;
+
+    let model_client = match gateway_target {
+        Some(GatewayTargetMode::RunLease { base_url }) => {
+            let mut lease_cfg = RunLeaseClientConfig::from_base_url(&base_url, api_key.clone())
+                .map_err(|err| {
+                    format!(
+                        "invalid gateway base URL configuration: {}",
+                        redactor.redact(&err.to_string())
+                    )
+                })?
+                .with_timeout(timeout)
+                .with_redactor(redactor.clone())
+                .with_header_alert_observer(ACCOUNT_ALERT_HEADER, Arc::clone(&alert_observer));
+            if let Some(org) = windstream_org.as_deref() {
+                lease_cfg = lease_cfg
+                    .with_header(ORG_CONTEXT_HEADER, org)
+                    .map_err(|err| {
+                        format!(
+                            "invalid WINDSTREAM_ORG header: {}",
+                            redactor.redact(&err.to_string())
+                        )
+                    })?;
+            }
+            let lease_client = Arc::new(RunLeaseClient::new(lease_cfg).map_err(|err| {
+                format!(
+                    "failed to initialize run lease client: {}",
+                    redactor.redact(&err.to_string())
+                )
+            })?);
+
+            let effective_session_id = session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| format!("afc-run-{}", uuid::Uuid::new_v4()));
+            let workload_id = std::env::var("AFC_WORKLOAD_ID")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| effective_session_id.clone());
+            let idempotency_key = std::env::var("AFC_IDEMPOTENCY_KEY")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("afc-lease-{}", uuid::Uuid::new_v4()));
+            let lease_max_output_tokens =
+                max_output_tokens.unwrap_or(afc::adapters::DEFAULT_GATEWAY_MAX_OUTPUT_TOKENS);
+
+            let admitted = lease_client
+                .open_run(&OpenRunLeaseRequest {
+                    idempotency_key: idempotency_key.clone(),
+                    session_id: effective_session_id,
+                    workload_id: workload_id.clone(),
+                    model: model.clone(),
+                    max_steps,
+                    max_output_tokens: lease_max_output_tokens,
+                })
+                .await
+                .map_err(|err| {
+                    format!(
+                        "failed to open run lease: {}",
+                        redactor.redact(&err.to_string())
+                    )
+                })?;
+
+            redactor.register_secret(admitted.run_token.clone());
+            shared_alert_redactor
+                .lock()
+                .unwrap()
+                .register_secret(admitted.run_token.clone());
+
+            async fn abort_setup_lease(
+                client: &RunLeaseClient,
+                lease: &AdmittedRunLease,
+                reason: &str,
+            ) {
+                let req = CompleteRunLeaseRequest {
+                    state: RunSettlementState::Aborted,
+                    close_reason: reason.to_string(),
+                };
+                let _ = client.complete_run(&lease.complete_endpoint, &req).await;
+            }
+
+            if sandbox_requested {
+                let exec_idem_key = format!("{idempotency_key}-exec");
+                let exec_lease = match lease_client
+                    .open_exec_lease(
+                        &exec_idem_key,
+                        &OpenExecLeaseRequest {
+                            surface: "sandbox".to_string(),
+                            session_id: None,
+                            ai_gateway_run_id: admitted.run_id.clone(),
+                            workload_id,
+                            provider: sandbox_provider,
+                        },
+                    )
+                    .await
+                {
+                    Ok(lease) => lease,
+                    Err(err) => {
+                        abort_setup_lease(&lease_client, &admitted, "exec_lease_failed").await;
+                        return Err(format!(
+                            "failed to open managed sandbox lease: {}",
+                            redactor.redact(&err.to_string())
+                        ));
+                    }
+                };
+
+                redactor.register_secret(exec_lease.exec_token.clone());
+                shared_alert_redactor
+                    .lock()
+                    .unwrap()
+                    .register_secret(exec_lease.exec_token.clone());
+
+                let mut exec_cfg = ExecGatewayConfig::new(
+                    exec_lease.afc_exec_endpoint,
+                    lease_client.endpoint_policy().clone(),
+                    ".",
+                )
+                .with_bearer_token(exec_lease.exec_token)
+                .with_teardown_post(exec_lease.afc_teardown_endpoint)
+                .with_max_timeout(max_exec_timeout)
+                .with_redactor(redactor.clone())
+                .with_header_alert_observer(ACCOUNT_ALERT_HEADER, Arc::clone(&alert_observer));
+                if let Some(org) = windstream_org.as_deref() {
+                    exec_cfg = match exec_cfg.with_header(ORG_CONTEXT_HEADER, org) {
+                        Ok(c) => c,
+                        Err(err) => {
+                            abort_setup_lease(&lease_client, &admitted, "setup_failed").await;
+                            return Err(format!(
+                                "invalid WINDSTREAM_ORG header: {}",
+                                redactor.redact(&err.to_string())
+                            ));
+                        }
+                    };
+                }
+                let exec_gw = match ExecGateway::new(exec_cfg) {
+                    Ok(gw) => gw,
+                    Err(err) => {
+                        abort_setup_lease(&lease_client, &admitted, "setup_failed").await;
+                        return Err(format!(
+                            "invalid managed sandbox configuration: {}",
+                            redactor.redact(&err.to_string())
+                        ));
+                    }
+                };
+                leased_exec_gateway = Some(Arc::new(exec_gw));
+            }
+
+            let turns_client = match build_provider_client_with_gateway_opts(
+                provider,
+                &model,
+                &admitted.run_token,
+                timeout,
+                Some(admitted.turns_endpoint.clone()),
+                Some(lease_client.endpoint_policy().clone()),
+                Some(&admitted.session_id),
+                CharterAuthorityMode::ServerResolved,
+                true,
+                windstream_org.as_deref(),
+                Some(Arc::clone(&alert_observer)),
+                max_output_tokens,
+                retries,
+                &redactor,
+                json_output || quiet,
+            ) {
+                Ok(client) => client,
+                Err(err) => {
+                    if let Some(exec) = &leased_exec_gateway {
+                        let _ = teardown_executor(exec.as_ref(), DEFAULT_TEARDOWN_TIMEOUT).await;
+                    }
+                    abort_setup_lease(&lease_client, &admitted, "setup_failed").await;
+                    return Err(redactor.redact(&err));
+                }
+            };
+
+            active_lease = Some((lease_client, admitted));
+            turns_client
+        }
+        Some(GatewayTargetMode::DirectTurns { turns_endpoint }) => {
+            build_provider_client_with_gateway_opts(
+                provider,
+                &model,
+                &api_key,
+                timeout,
+                Some(turns_endpoint),
+                None,
+                session_id.as_deref(),
+                authority_mode,
+                false,
+                windstream_org.as_deref(),
+                Some(Arc::clone(&alert_observer)),
+                max_output_tokens,
+                retries,
+                &redactor,
+                json_output || quiet,
+            )?
+        }
+        None => build_provider_client(
+            provider,
+            &model,
+            &api_key,
+            timeout,
+            endpoint,
+            session_id.as_deref(),
+            authority_mode,
+            max_output_tokens,
+            retries,
+            &redactor,
+            json_output || quiet,
+        )?,
+    };
 
     let approval: Arc<dyn ApprovalGate> = if yes {
         Arc::new(AlwaysApprove)
@@ -639,60 +1033,167 @@ async fn run_live(
     };
 
     let persisted_store = if let Some(dir) = &output_dir {
-        std::fs::create_dir_all(dir)
-            .map_err(|err| format!("failed to create output dir {}: {err}", dir.display()))?;
+        if let Err(err) = std::fs::create_dir_all(dir) {
+            if let Some(exec) = &leased_exec_gateway {
+                let _ = teardown_executor(exec.as_ref(), DEFAULT_TEARDOWN_TIMEOUT).await;
+            }
+            if let Some((ref client, ref lease)) = active_lease {
+                let _ = client
+                    .complete_run(
+                        &lease.complete_endpoint,
+                        &CompleteRunLeaseRequest {
+                            state: RunSettlementState::Aborted,
+                            close_reason: "setup_failed".to_string(),
+                        },
+                    )
+                    .await;
+            }
+            return Err(format!(
+                "failed to create output dir {}: {err}",
+                dir.display()
+            ));
+        }
         Some(Arc::new(JsonRunStore::with_redactor(dir, redactor.clone())))
     } else {
         None
     };
 
-    let max_exec_timeout = Duration::from_secs(max_exec_timeout_secs);
-    let custom_executor: Option<Arc<dyn CommandExecutor>> = if let Some(cmd_str) = exec_cmd {
-        let argv = split_shell_words(&cmd_str)
-            .map_err(|err| format!("invalid --exec-cmd: {}", redactor.redact(&err.to_string())))?;
-        let wrapper = WrapperExecutor::new(
-            WrapperExecutorConfig::new(argv, &cwd)
+    let custom_executor: Option<Arc<dyn CommandExecutor>> =
+        if let Some(leased_exec) = leased_exec_gateway {
+            Some(leased_exec)
+        } else if let Some(cmd_str) = exec_cmd {
+            let argv = match split_shell_words(&cmd_str) {
+                Ok(v) => v,
+                Err(err) => {
+                    if let Some((ref client, ref lease)) = active_lease {
+                        let _ = client
+                            .complete_run(
+                                &lease.complete_endpoint,
+                                &CompleteRunLeaseRequest {
+                                    state: RunSettlementState::Aborted,
+                                    close_reason: "setup_failed".to_string(),
+                                },
+                            )
+                            .await;
+                    }
+                    return Err(format!(
+                        "invalid --exec-cmd: {}",
+                        redactor.redact(&err.to_string())
+                    ));
+                }
+            };
+            let wrapper = match WrapperExecutor::new(
+                WrapperExecutorConfig::new(argv, &cwd)
+                    .with_max_timeout(max_exec_timeout)
+                    .with_redactor(redactor.clone()),
+            ) {
+                Ok(w) => w,
+                Err(err) => {
+                    if let Some((ref client, ref lease)) = active_lease {
+                        let _ = client
+                            .complete_run(
+                                &lease.complete_endpoint,
+                                &CompleteRunLeaseRequest {
+                                    state: RunSettlementState::Aborted,
+                                    close_reason: "setup_failed".to_string(),
+                                },
+                            )
+                            .await;
+                    }
+                    return Err(format!(
+                        "invalid --exec-cmd: {}",
+                        redactor.redact(&err.to_string())
+                    ));
+                }
+            };
+            Some(Arc::new(wrapper))
+        } else if let Some(ep) = exec_endpoint {
+            let mut urls: Vec<&str> = vec![ep.as_str()];
+            if let Some(teardown_ep) = &exec_teardown_endpoint {
+                urls.push(teardown_ep.as_str());
+            }
+            let policy = match EndpointPolicy::explicit_https_or_localhost(urls) {
+                Ok(p) => p,
+                Err(err) => {
+                    if let Some((ref client, ref lease)) = active_lease {
+                        let _ = client
+                            .complete_run(
+                                &lease.complete_endpoint,
+                                &CompleteRunLeaseRequest {
+                                    state: RunSettlementState::Aborted,
+                                    close_reason: "setup_failed".to_string(),
+                                },
+                            )
+                            .await;
+                    }
+                    return Err(format!(
+                        "invalid --exec-endpoint configuration: {}",
+                        redactor.redact(&err.to_string())
+                    ));
+                }
+            };
+            let mut cfg = ExecGatewayConfig::new(ep, policy, cwd.to_string_lossy().into_owned())
                 .with_max_timeout(max_exec_timeout)
-                .with_redactor(redactor.clone()),
-        )
-        .map_err(|err| format!("invalid --exec-cmd: {}", redactor.redact(&err.to_string())))?;
-        Some(Arc::new(wrapper))
-    } else if let Some(ep) = exec_endpoint {
-        let mut urls: Vec<&str> = vec![ep.as_str()];
-        if let Some(teardown_ep) = &exec_teardown_endpoint {
-            urls.push(teardown_ep.as_str());
-        }
-        let policy = EndpointPolicy::explicit_https_or_localhost(urls).map_err(|err| {
-            format!(
-                "invalid --exec-endpoint configuration: {}",
-                redactor.redact(&err.to_string())
-            )
-        })?;
-        let mut cfg = ExecGatewayConfig::new(ep, policy, cwd.to_string_lossy().into_owned())
-            .with_max_timeout(max_exec_timeout)
-            .with_redactor(redactor.clone());
-        if let Some(token) = exec_token {
-            cfg = cfg.with_bearer_token(token);
-        }
-        if let Some(teardown_ep) = exec_teardown_endpoint {
-            cfg = cfg.with_teardown_post(teardown_ep);
-        }
-        let gateway = ExecGateway::new(cfg).map_err(|err| {
-            format!(
-                "invalid --exec-endpoint configuration: {}",
-                redactor.redact(&err.to_string())
-            )
-        })?;
-        Some(Arc::new(gateway))
-    } else if !guards_and_board.worktree {
-        Some(Arc::new(ShellExecutor::new(
-            ShellExecutorConfig::new(&cwd)
-                .with_max_timeout(max_exec_timeout)
-                .with_redactor(redactor.clone()),
-        )))
-    } else {
-        None
-    };
+                .with_redactor(redactor.clone())
+                .with_header_alert_observer(ACCOUNT_ALERT_HEADER, Arc::clone(&alert_observer));
+            if let Some(org) = windstream_org.as_deref() {
+                cfg = match cfg.with_header(ORG_CONTEXT_HEADER, org) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        if let Some((ref client, ref lease)) = active_lease {
+                            let _ = client
+                                .complete_run(
+                                    &lease.complete_endpoint,
+                                    &CompleteRunLeaseRequest {
+                                        state: RunSettlementState::Aborted,
+                                        close_reason: "setup_failed".to_string(),
+                                    },
+                                )
+                                .await;
+                        }
+                        return Err(format!(
+                            "invalid WINDSTREAM_ORG header: {}",
+                            redactor.redact(&err.to_string())
+                        ));
+                    }
+                };
+            }
+            if let Some(token) = exec_token {
+                cfg = cfg.with_bearer_token(token);
+            }
+            if let Some(teardown_ep) = exec_teardown_endpoint {
+                cfg = cfg.with_teardown_post(teardown_ep);
+            }
+            let gateway = match ExecGateway::new(cfg) {
+                Ok(gw) => gw,
+                Err(err) => {
+                    if let Some((ref client, ref lease)) = active_lease {
+                        let _ = client
+                            .complete_run(
+                                &lease.complete_endpoint,
+                                &CompleteRunLeaseRequest {
+                                    state: RunSettlementState::Aborted,
+                                    close_reason: "setup_failed".to_string(),
+                                },
+                            )
+                            .await;
+                    }
+                    return Err(format!(
+                        "invalid --exec-endpoint configuration: {}",
+                        redactor.redact(&err.to_string())
+                    ));
+                }
+            };
+            Some(Arc::new(gateway))
+        } else if !guards_and_board.worktree {
+            Some(Arc::new(ShellExecutor::new(
+                ShellExecutorConfig::new(&cwd)
+                    .with_max_timeout(max_exec_timeout)
+                    .with_redactor(redactor.clone()),
+            )))
+        } else {
+            None
+        };
 
     let signal_teardown_exec = custom_executor.clone();
     let control = RunControl::new();
@@ -706,6 +1207,9 @@ async fn run_live(
         .with_allowed_paths(guards_and_board.allow_paths)
         .with_worktree(guards_and_board.worktree)
         .with_control(control.clone());
+    if let Some((_, ref admitted)) = active_lease {
+        runner = runner.with_run_id(admitted.run_id.clone());
+    }
     if let Some(charter) = loaded_charter {
         runner = runner.with_charter(charter, authority_mode);
     }
@@ -751,28 +1255,112 @@ async fn run_live(
         res = runner.run(task) => res,
         sig = wait_for_termination_signal() => {
             control.cancel();
-            if let Some(exec) = &signal_teardown_exec {
-                match teardown_executor(exec.as_ref(), DEFAULT_TEARDOWN_TIMEOUT).await {
-                    Ok(()) => eprintln!("error: afc run cancelled by {sig}"),
-                    Err(teardown_err) => eprintln!(
-                        "error: afc run cancelled by {sig} (teardown failed: {})",
-                        redactor.redact(&teardown_err.to_string())
-                    ),
-                }
-            } else {
-                eprintln!("error: afc run cancelled by {sig}");
+            // Always tear down remote execution leases BEFORE settling `/complete` so the
+            // resulting Ed25519 RunReceipt seals both `line_items.model` and `line_items.execution`.
+            if let Some(exec) = &signal_teardown_exec
+                && let Err(teardown_err) =
+                    teardown_executor(exec.as_ref(), DEFAULT_TEARDOWN_TIMEOUT).await
+            {
+                eprintln!(
+                    "error: afc run cancelled by {sig} (teardown failed: {})",
+                    redactor.redact(&teardown_err.to_string())
+                );
             }
+            if let Some((ref lease_client, ref admitted)) = active_lease {
+                let settle_req = CompleteRunLeaseRequest {
+                    state: RunSettlementState::Aborted,
+                    close_reason: sig.to_ascii_lowercase(),
+                };
+                match tokio::time::timeout(
+                    DEFAULT_TEARDOWN_TIMEOUT,
+                    lease_client.complete_run(&admitted.complete_endpoint, &settle_req),
+                )
+                .await
+                {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(settle_err)) => eprintln!(
+                        "error: run lease settlement failed after {sig}: {}",
+                        redactor.redact(&settle_err.to_string())
+                    ),
+                    Err(elapsed) => {
+                        eprintln!("error: run lease settlement timed out after {sig}: {elapsed}")
+                    }
+                }
+            }
+            eprintln!("error: afc run cancelled by {sig}");
             let code = if sig == "SIGTERM" { 143 } else { 130 };
             std::process::exit(code);
         }
     };
-    let state = run_result
-        .map_err(|err| format!("afc run failed: {}", redactor.redact(&err.to_string())))?;
+
+    let mut state = match run_result {
+        Ok(state) => state,
+        Err(err) => {
+            if let Some((ref lease_client, ref admitted)) = active_lease {
+                let settle_res = lease_client
+                    .complete_run(
+                        &admitted.complete_endpoint,
+                        &CompleteRunLeaseRequest {
+                            state: RunSettlementState::Aborted,
+                            close_reason: "failed".to_string(),
+                        },
+                    )
+                    .await;
+                if let (Ok(receipt), Some(store)) = (settle_res, &persisted_store)
+                    && let Ok(mut saved) = store.load_snapshot(&admitted.run_id).await
+                {
+                    saved.run_receipt = Some(receipt);
+                    let _ = store.save_snapshot(&saved).await;
+                }
+            }
+            return Err(format!(
+                "afc run failed: {}",
+                redactor.redact(&err.to_string())
+            ));
+        }
+    };
+
+    if let Some((ref lease_client, ref admitted)) = active_lease {
+        let (settlement_state, close_reason) = match state.status {
+            RunStatus::Completed => (RunSettlementState::Completed, "completed"),
+            RunStatus::Denied => (RunSettlementState::Aborted, "denied"),
+            RunStatus::LimitReached => (RunSettlementState::Aborted, "limit_reached"),
+            RunStatus::Cancelled => (RunSettlementState::Aborted, "cancelled"),
+            RunStatus::Failed | RunStatus::Running => (RunSettlementState::Aborted, "failed"),
+        };
+        let receipt = lease_client
+            .complete_run(
+                &admitted.complete_endpoint,
+                &CompleteRunLeaseRequest {
+                    state: settlement_state,
+                    close_reason: close_reason.to_string(),
+                },
+            )
+            .await
+            .map_err(|err| {
+                format!(
+                    "failed to settle run lease: {}",
+                    redactor.redact(&err.to_string())
+                )
+            })?;
+        state.run_receipt = Some(receipt);
+        if let Some(store) = &persisted_store {
+            store.save_snapshot(&state).await.map_err(|err| {
+                format!(
+                    "failed to persist run receipt snapshot: {}",
+                    redactor.redact(&err.to_string())
+                )
+            })?;
+        }
+    }
 
     if json_output {
-        let out = serde_json::to_string_pretty(&state)
+        let redacted_val = state
+            .to_redacted_json_value(&redactor)
             .map_err(|err| format!("failed to serialize run state: {err}"))?;
-        println!("{}", redactor.redact(&out));
+        let out = serde_json::to_string_pretty(&redacted_val)
+            .map_err(|err| format!("failed to format run state JSON: {err}"))?;
+        println!("{out}");
     } else if quiet {
         print_quiet_summary(&state, Some(&redactor));
     } else {
@@ -799,6 +1387,7 @@ fn build_env_secret_redactor() -> SecretRedactor {
         "AFC_GATEWAY_TOKEN",
         "AFC_GATEWAY_API_KEY",
         "AFC_EXEC_TOKEN",
+        "WINDSTREAM_API_KEY",
     ] {
         if let Ok(val) = std::env::var(var) {
             let trimmed = val.trim();
@@ -1143,9 +1732,12 @@ async fn run_demo(
     }
 
     if json_output {
-        let out = serde_json::to_string_pretty(&state)
+        let redacted_val = state
+            .to_redacted_json_value(&redactor)
             .map_err(|err| format!("failed to serialize run state: {err}"))?;
-        println!("{}", redactor.redact(&out));
+        let out = serde_json::to_string_pretty(&redacted_val)
+            .map_err(|err| format!("failed to format run state JSON: {err}"))?;
+        println!("{out}");
     } else if quiet {
         print_quiet_summary(&state, Some(&redactor));
     } else {
@@ -1224,7 +1816,7 @@ fn print_quiet_summary(state: &RunState, redactor: Option<&SecretRedactor>) {
     println!("{}", format_quiet_summary(state, redactor));
 }
 
-const VALID_PROVIDERS: &str = "openai, gemini, anthropic, gateway";
+const VALID_PROVIDERS: &str = "openai, gemini, anthropic, gateway, windstream";
 
 fn parse_provider_name(raw: &str) -> Option<ProviderArg> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -1232,6 +1824,7 @@ fn parse_provider_name(raw: &str) -> Option<ProviderArg> {
         "gemini" => Some(ProviderArg::Gemini),
         "anthropic" => Some(ProviderArg::Anthropic),
         "gateway" => Some(ProviderArg::Gateway),
+        "windstream" => Some(ProviderArg::Windstream),
         _ => None,
     }
 }
@@ -1274,8 +1867,7 @@ fn split_effort_suffix(model: &str) -> (&str, Option<Option<ReasoningEffort>>) {
     (model, None)
 }
 
-/// Resolves `(ProviderArg, wire_model, Option<ReasoningEffort>)` fail-closed from `agy`-style
-/// `-m <[provider/]model[-low|-medium|-high|-none]>` plus optional explicit overrides.
+#[cfg(test)]
 fn resolve_model_spec(
     cli_provider: Option<ProviderArg>,
     cli_model: Option<String>,
@@ -1283,6 +1875,32 @@ fn resolve_model_spec(
     cli_no_effort: bool,
     env_provider: Option<String>,
     env_model: Option<String>,
+) -> Result<(ProviderArg, String, Option<ReasoningEffort>), String> {
+    resolve_model_spec_with_env(
+        cli_provider,
+        cli_model,
+        cli_effort,
+        cli_no_effort,
+        env_provider,
+        env_model,
+        false,
+        false,
+    )
+}
+
+/// Resolves `(ProviderArg, wire_model, Option<ReasoningEffort>)` fail-closed from `agy`-style
+/// `-m <[provider/]model[-low|-medium|-high|-none]>` plus optional explicit overrides and
+/// `WINDSTREAM_API_KEY` / `AFC_GATEWAY_URL` auto-selection.
+#[allow(clippy::too_many_arguments)]
+fn resolve_model_spec_with_env(
+    cli_provider: Option<ProviderArg>,
+    cli_model: Option<String>,
+    cli_effort: Option<EffortArg>,
+    cli_no_effort: bool,
+    env_provider: Option<String>,
+    env_model: Option<String>,
+    has_windstream_api_key: bool,
+    has_gateway_url: bool,
 ) -> Result<(ProviderArg, String, Option<ReasoningEffort>), String> {
     // 1. Validate raw --model / AFC_MODEL input.
     let (raw_model, model_from_cli) = match cli_model {
@@ -1321,28 +1939,90 @@ fn resolve_model_spec(
         }
     };
 
-    // Gateway mode preserves compound `<upstream>/<model>` rate-card IDs (e.g. `openai/gpt-5.5`
-    // or `google/gemini-2.5-pro`) intact on the wire while still supporting an optional leading
-    // `gateway/` prefix and trailing effort suffixes.
-    let is_gateway_target = cli_provider == Some(ProviderArg::Gateway)
-        || (cli_provider.is_none()
-            && env_provider.as_deref().and_then(parse_provider_name) == Some(ProviderArg::Gateway));
-    if is_gateway_target {
-        let after_gateway = match raw_model.split_once('/') {
-            Some((maybe_gw, rest)) if maybe_gw.trim().eq_ignore_ascii_case("gateway") => {
-                let rest = rest.trim();
-                if rest.is_empty() {
-                    return Err("--model must be a non-empty model identifier".to_string());
-                }
-                rest
+    let parse_env_prov = || -> Result<Option<ProviderArg>, String> {
+        match env_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => parse_provider_name(raw).map(Some).ok_or_else(|| {
+                format!("invalid AFC_PROVIDER value: valid providers are {VALID_PROVIDERS}")
+            }),
+            None => Ok(None),
+        }
+    };
+
+    // Check for explicit `gateway/` or `windstream/` prefix in `--model`.
+    let explicit_gw_prefix = match raw_model.split_once('/') {
+        Some((head, rest)) if head.trim().eq_ignore_ascii_case("gateway") => {
+            let rest = rest.trim();
+            if rest.is_empty() {
+                return Err("--model must be a non-empty model identifier".to_string());
             }
-            _ => raw_model.as_str(),
-        };
-        let (wire_model, effort) = resolve_effort_and_wire(after_gateway);
-        return Ok((ProviderArg::Gateway, wire_model, effort));
+            Some((ProviderArg::Gateway, rest))
+        }
+        Some((head, rest)) if head.trim().eq_ignore_ascii_case("windstream") => {
+            let rest = rest.trim();
+            if rest.is_empty() {
+                return Err("--model must be a non-empty model identifier".to_string());
+            }
+            Some((ProviderArg::Windstream, rest))
+        }
+        _ => None,
+    };
+
+    if let Some((gw_pref_prov, rest)) = explicit_gw_prefix {
+        if let Some(flag_p) = cli_provider
+            && flag_p != gw_pref_prov
+        {
+            return Err(
+                "conflicting provider: --provider flag disagrees with '<provider>/' prefix in --model"
+                    .to_string(),
+            );
+        }
+        if cli_provider.is_none()
+            && !model_from_cli
+            && let Some(env_p) = parse_env_prov()?
+            && env_p != gw_pref_prov
+        {
+            return Err(
+                "conflicting provider: AFC_PROVIDER disagrees with '<provider>/' prefix in AFC_MODEL"
+                    .to_string(),
+            );
+        }
+        let (wire_model, effort) = resolve_effort_and_wire(rest);
+        return Ok((gw_pref_prov, wire_model, effort));
     }
 
-    // 2. Extract optional `<provider>/` prefix when `<provider>` is one of openai|gemini|anthropic|gateway.
+    // Gateway and Windstream modes preserve compound `<vendor>/<model>` rate-card IDs
+    // (`openai/*`, `anthropic/*`, `google/*`, `@cf/*`) intact on the wire.
+    let gateway_like_target = match cli_provider {
+        Some(ProviderArg::Windstream) => Some(ProviderArg::Windstream),
+        Some(ProviderArg::Gateway) => Some(ProviderArg::Gateway),
+        Some(_) => None,
+        None => match env_provider.as_deref().and_then(parse_provider_name) {
+            Some(ProviderArg::Windstream) => Some(ProviderArg::Windstream),
+            Some(ProviderArg::Gateway) => Some(ProviderArg::Gateway),
+            Some(_) => None,
+            None if env_provider.as_deref().is_none_or(|s| s.trim().is_empty()) => {
+                if has_gateway_url {
+                    Some(ProviderArg::Gateway)
+                } else if has_windstream_api_key {
+                    Some(ProviderArg::Windstream)
+                } else {
+                    None
+                }
+            }
+            None => None,
+        },
+    };
+
+    if let Some(gw_provider) = gateway_like_target {
+        let (wire_model, effort) = resolve_effort_and_wire(&raw_model);
+        return Ok((gw_provider, wire_model, effort));
+    }
+
+    // 2. Direct provider resolution: extract optional `<provider>/` prefix (openai|gemini|anthropic).
     let (prefix_provider, after_prefix) = match raw_model.split_once('/') {
         Some((maybe_prov, rest)) => match parse_provider_name(maybe_prov) {
             Some(p) => {
@@ -1357,11 +2037,10 @@ fn resolve_model_spec(
         None => (None, raw_model.as_str()),
     };
 
-    // 3. Resolve effort: explicit `--effort` / `--no-effort` keeps the model name literal
-    //    (acting as an escape hatch for any wire model ending in `-high` etc.).
+    // 3. Resolve effort: explicit `--effort` / `--no-effort` keeps the model name literal.
     let (wire_model, effort) = resolve_effort_and_wire(after_prefix);
 
-    // 4. Resolve provider fail-closed (CLI flags & CLI `provider/` prefix override AFC_PROVIDER).
+    // 4. Resolve provider fail-closed.
     if let (Some(flag_p), Some(pref_p)) = (cli_provider, prefix_provider)
         && flag_p != pref_p
     {
@@ -1375,24 +2054,17 @@ fn resolve_model_spec(
         flag_p
     } else if let Some(pref_p) = prefix_provider {
         if !model_from_cli
-            && let Some(raw_env_p) = &env_provider
-            && !raw_env_p.trim().is_empty()
+            && let Some(env_p) = parse_env_prov()?
+            && env_p != pref_p
         {
-            let env_p = parse_provider_name(raw_env_p).ok_or_else(|| {
-                format!("invalid AFC_PROVIDER value: valid providers are {VALID_PROVIDERS}")
-            })?;
-            if env_p != pref_p {
-                return Err(
-                    "conflicting provider: AFC_PROVIDER disagrees with '<provider>/' prefix in AFC_MODEL"
-                        .to_string(),
-                );
-            }
+            return Err(
+                "conflicting provider: AFC_PROVIDER disagrees with '<provider>/' prefix in AFC_MODEL"
+                    .to_string(),
+            );
         }
         pref_p
-    } else if let Some(raw_env_p) = env_provider.filter(|s| !s.trim().is_empty()) {
-        parse_provider_name(&raw_env_p).ok_or_else(|| {
-            format!("invalid AFC_PROVIDER value: valid providers are {VALID_PROVIDERS}")
-        })?
+    } else if let Some(env_p) = parse_env_prov()? {
+        env_p
     } else if let Some(inferred) = infer_provider_from_model(&wire_model) {
         inferred
     } else {
@@ -1447,6 +2119,13 @@ fn print_run_summary(
 
     if let Some(path) = persisted_path {
         println!("  snapshot:         {}", path.display());
+    }
+    if let Some(run_receipt) = &state.run_receipt {
+        let sha = run_receipt
+            .get("receipt_sha256")
+            .and_then(|v| v.as_str())
+            .unwrap_or("present");
+        println!("  run_receipt:      {}", scrub(sha));
     }
 
     for item in &state.items {
@@ -1529,6 +2208,8 @@ async fn main() -> ExitCode {
             board,
             agent_name,
             exec_cmd,
+            sandbox,
+            sandbox_provider,
             max_steps,
             max_tokens,
             charter,
@@ -1550,13 +2231,21 @@ async fn main() -> ExitCode {
             no_keychain,
             task,
         } => {
-            let (provider, wire_model, resolved_effort) = match resolve_model_spec(
+            let has_ws_key = std::env::var("WINDSTREAM_API_KEY")
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty());
+            let has_gw_url = std::env::var("AFC_GATEWAY_URL")
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty());
+            let (provider, wire_model, resolved_effort) = match resolve_model_spec_with_env(
                 provider,
                 model,
                 effort,
                 no_effort,
                 std::env::var("AFC_PROVIDER").ok(),
                 std::env::var("AFC_MODEL").ok(),
+                has_ws_key,
+                has_gw_url,
             ) {
                 Ok(v) => v,
                 Err(err) => {
@@ -1605,6 +2294,10 @@ async fn main() -> ExitCode {
                     worktree,
                     board_path,
                     agent_name,
+                },
+                ManagedSandboxOpts {
+                    enabled: sandbox,
+                    provider: sandbox_provider,
                 },
                 exec_cmd,
                 exec_endpoint,
@@ -1801,6 +2494,70 @@ mod tests {
         assert_eq!(p, ProviderArg::Gateway);
         assert_eq!(m, "google/gemini-2.5-pro");
         assert_eq!(e, Some(ReasoningEffort::Low));
+
+        // WINDSTREAM_API_KEY auto-selects Windstream when --provider, AFC_PROVIDER, and AFC_GATEWAY_URL are unset.
+        let (p, m, e) = resolve_model_spec_with_env(
+            None,
+            Some("openai/gpt-6.1-astra-high".into()),
+            None,
+            false,
+            None,
+            None,
+            true,
+            false,
+        )
+        .unwrap();
+        assert_eq!(p, ProviderArg::Windstream);
+        assert_eq!(m, "openai/gpt-6.1-astra");
+        assert_eq!(e, Some(ReasoningEffort::High));
+
+        // `@cf/*` model slugs work seamlessly under Windstream and Gateway.
+        let (p, m, e) = resolve_model_spec_with_env(
+            None,
+            Some("@cf/meta/llama-3.3-70b-instruct-fp8-fast".into()),
+            None,
+            true,
+            None,
+            None,
+            true,
+            false,
+        )
+        .unwrap();
+        assert_eq!(p, ProviderArg::Windstream);
+        assert_eq!(m, "@cf/meta/llama-3.3-70b-instruct-fp8-fast");
+        assert_eq!(e, None);
+
+        // When AFC_GATEWAY_URL is set, generic Gateway takes precedence over WINDSTREAM_API_KEY auto-select.
+        let (p, m, e) = resolve_model_spec_with_env(
+            None,
+            Some("anthropic/claude-sonnet-4-6-medium".into()),
+            None,
+            false,
+            None,
+            None,
+            true,
+            true,
+        )
+        .unwrap();
+        assert_eq!(p, ProviderArg::Gateway);
+        assert_eq!(m, "anthropic/claude-sonnet-4-6");
+        assert_eq!(e, Some(ReasoningEffort::Medium));
+
+        // Explicit --provider openai overrides WINDSTREAM_API_KEY auto-selection.
+        let (p, m, e) = resolve_model_spec_with_env(
+            Some(ProviderArg::Openai),
+            Some("gpt-6.1-sol-high".into()),
+            None,
+            false,
+            None,
+            None,
+            true,
+            false,
+        )
+        .unwrap();
+        assert_eq!(p, ProviderArg::Openai);
+        assert_eq!(m, "gpt-6.1-sol");
+        assert_eq!(e, Some(ReasoningEffort::High));
     }
 
     #[test]
@@ -1939,6 +2696,7 @@ mod tests {
                 changed_files: vec![format!("src/{secret}.rs")],
             }),
             error: None,
+            run_receipt: None,
         };
 
         let formatted = format_quiet_summary(&state, Some(&redactor));
@@ -2025,5 +2783,41 @@ mod tests {
             ])
             .is_err()
         );
+
+        // --sandbox and --sandbox-provider parse cleanly and conflict with local guards/exec wrappers.
+        let with_sandbox = Cli::try_parse_from([
+            "afc",
+            "run",
+            "-m",
+            "openai/gpt-6.1-astra-high",
+            "--sandbox",
+            "--sandbox-provider",
+            "smolmachines",
+            "task",
+        ])
+        .unwrap();
+        assert!(matches!(
+            with_sandbox.command,
+            Commands::Run {
+                sandbox: true,
+                sandbox_provider: Some(ref p),
+                ..
+            } if p == "smolmachines"
+        ));
+
+        for conflicting in ["--worktree", "--read-only"] {
+            assert!(
+                Cli::try_parse_from([
+                    "afc",
+                    "run",
+                    "-m",
+                    "openai/gpt-6.1-astra",
+                    "--sandbox",
+                    conflicting,
+                    "task",
+                ])
+                .is_err()
+            );
+        }
     }
 }

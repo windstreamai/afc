@@ -18,7 +18,8 @@ use afc_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::transport::{
-    EndpointPolicy, HttpRequest, HttpTransport, ReqwestTransport, TransportError,
+    EndpointPolicy, HeaderAlertCallback, HttpRequest, HttpTransport, ReqwestTransport,
+    TransportError, notify_response_alerts, validate_http_header,
 };
 
 /// Wire contract identifier for remote command execution (`afc.exec.v1`).
@@ -81,6 +82,12 @@ pub struct ExecGatewayConfig {
     pub max_output_bytes: usize,
     /// Active-secret and pattern redactor applied to command output.
     pub redactor: SecretRedactor,
+    /// Optional custom outbound HTTP headers (e.g. organization context headers).
+    pub extra_headers: BTreeMap<String, String>,
+    /// Optional response alert header name monitored on exec and teardown responses.
+    pub response_alert_header: Option<String>,
+    /// Optional callback invoked for each sanitized alert extracted from `response_alert_header`.
+    pub alert_observer: Option<HeaderAlertCallback>,
 }
 
 impl ExecGatewayConfig {
@@ -103,6 +110,9 @@ impl ExecGatewayConfig {
             teardown_timeout: Duration::from_secs(10),
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             redactor: SecretRedactor::new(),
+            extra_headers: BTreeMap::new(),
+            response_alert_header: None,
+            alert_observer: None,
         }
     }
 
@@ -150,6 +160,25 @@ impl ExecGatewayConfig {
     /// Replaces the redactor used to scrub remote observations.
     pub fn with_redactor(mut self, redactor: SecretRedactor) -> Self {
         self.redactor = redactor;
+        self
+    }
+
+    /// Adds a validated outbound HTTP header sent on every exec and teardown request.
+    pub fn with_header(mut self, name: impl AsRef<str>, value: impl AsRef<str>) -> AfcResult<Self> {
+        let (k, v) =
+            validate_http_header(name.as_ref(), value.as_ref()).map_err(map_transport_error)?;
+        self.extra_headers.insert(k, v);
+        Ok(self)
+    }
+
+    /// Registers an observer callback for sanitized response alert headers.
+    pub fn with_header_alert_observer(
+        mut self,
+        header_name: impl Into<String>,
+        observer: HeaderAlertCallback,
+    ) -> Self {
+        self.response_alert_header = Some(header_name.into());
+        self.alert_observer = Some(observer);
         self
     }
 }
@@ -215,6 +244,9 @@ impl ExecGateway {
             return Err(AfcError::InvalidProtocol(
                 "exec gateway cwd must be non-empty".to_string(),
             ));
+        }
+        for (name, value) in &config.extra_headers {
+            validate_http_header(name, value).map_err(map_transport_error)?;
         }
 
         let mut redactor = config.redactor.clone();
@@ -288,12 +320,31 @@ impl CommandExecutor for ExecGateway {
         if let Some(token) = &self.config.bearer_token {
             req = req.with_bearer_token(token);
         }
+        for (name, value) in &self.config.extra_headers {
+            req = req.with_header(name.clone(), value.clone());
+        }
 
         let resp = self
             .transport
             .send(req)
             .await
             .map_err(|err| map_transport_error_redacted(err, &self.redactor))?;
+
+        notify_response_alerts(
+            &resp.headers,
+            self.config.response_alert_header.as_deref(),
+            self.config.alert_observer.as_ref(),
+        );
+
+        if resp.is_redirect() {
+            return Err(AfcError::Transport {
+                retryable: false,
+                message: format!(
+                    "refusing HTTP {} redirect response from exec gateway to prevent cross-origin credential leakage",
+                    resp.status
+                ),
+            });
+        }
 
         if !(200..300).contains(&resp.status) {
             let snippet = self
@@ -351,7 +402,7 @@ impl CommandExecutor for ExecGateway {
             headers.insert("content-type".to_string(), "application/json".to_string());
         }
         let body = if self.config.teardown_method == "POST" {
-            b"{}".to_vec()
+            b"{\"close_reason\":\"client_teardown\"}".to_vec()
         } else {
             Vec::new()
         };
@@ -365,12 +416,31 @@ impl CommandExecutor for ExecGateway {
         if let Some(token) = &self.config.bearer_token {
             req = req.with_bearer_token(token);
         }
+        for (name, value) in &self.config.extra_headers {
+            req = req.with_header(name.clone(), value.clone());
+        }
 
         let resp = self
             .transport
             .send(req)
             .await
             .map_err(|err| map_transport_error_redacted(err, &self.redactor))?;
+
+        notify_response_alerts(
+            &resp.headers,
+            self.config.response_alert_header.as_deref(),
+            self.config.alert_observer.as_ref(),
+        );
+
+        if resp.is_redirect() {
+            return Err(AfcError::Transport {
+                retryable: false,
+                message: format!(
+                    "refusing HTTP {} redirect response from exec teardown to prevent cross-origin credential leakage",
+                    resp.status
+                ),
+            });
+        }
 
         if !(200..300).contains(&resp.status) {
             let snippet = self

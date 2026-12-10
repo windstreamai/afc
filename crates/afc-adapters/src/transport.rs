@@ -9,6 +9,106 @@ use url::Url;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Callback invoked for each sanitized diagnostic/account alert surfaced via an HTTP response header.
+pub type HeaderAlertCallback = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Validates a custom outbound HTTP header name and value (forbidding control bytes and
+/// `Authorization`/`Cookie` overrides).
+pub fn validate_http_header(name: &str, value: &str) -> Result<(String, String), TransportError> {
+    let clean_name = name.trim().to_ascii_lowercase();
+    if clean_name.is_empty()
+        || !clean_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(TransportError::InvalidEndpoint(format!(
+            "invalid HTTP header name '{name}'"
+        )));
+    }
+    if matches!(clean_name.as_str(), "authorization" | "cookie") {
+        return Err(TransportError::InvalidEndpoint(format!(
+            "custom HTTP header '{clean_name}' is not permitted"
+        )));
+    }
+    let clean_val = value.trim();
+    if clean_val.is_empty() || clean_val.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(TransportError::InvalidEndpoint(format!(
+            "HTTP header '{clean_name}' contains empty or control-character value"
+        )));
+    }
+    Ok((clean_name, clean_val.to_string()))
+}
+
+fn sanitize_alert_line(raw: &str) -> String {
+    raw.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Extracts and sanitizes alert messages from a response header (supporting JSON string arrays,
+/// JSON object arrays with `message`, or plain text) and invokes `observer` for each non-empty notice.
+pub fn notify_response_alerts(
+    headers: &BTreeMap<String, String>,
+    header_name: Option<&str>,
+    observer: Option<&HeaderAlertCallback>,
+) {
+    let (Some(target_name), Some(cb)) = (header_name, observer) else {
+        return;
+    };
+    let needle = target_name.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return;
+    }
+    let Some(raw_val) = headers
+        .iter()
+        .find(|(k, _)| k.to_ascii_lowercase() == needle)
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty())
+    else {
+        return;
+    };
+
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw_val) {
+        match parsed {
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    let candidate = match &item {
+                        serde_json::Value::String(s) => Some(s.as_str()),
+                        serde_json::Value::Object(map) => map
+                            .get("message")
+                            .or_else(|| map.get("alert"))
+                            .and_then(serde_json::Value::as_str),
+                        _ => None,
+                    };
+                    if let Some(msg) = candidate {
+                        let clean = sanitize_alert_line(msg);
+                        if !clean.is_empty() {
+                            cb(&clean);
+                        }
+                    }
+                }
+                return;
+            }
+            serde_json::Value::String(s) => {
+                let clean = sanitize_alert_line(&s);
+                if !clean.is_empty() {
+                    cb(&clean);
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    let clean = sanitize_alert_line(raw_val);
+    if !clean.is_empty() {
+        cb(&clean);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpRequest {
     pub method: String,
@@ -72,6 +172,18 @@ impl HttpResponse {
 
     pub fn is_success(&self) -> bool {
         (200..300).contains(&self.status)
+    }
+
+    pub fn is_redirect(&self) -> bool {
+        (300..400).contains(&self.status)
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let needle = name.to_ascii_lowercase();
+        self.headers
+            .iter()
+            .find(|(k, _)| k.to_ascii_lowercase() == needle)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -414,6 +526,14 @@ impl HttpTransport for ReqwestTransport {
             })?;
 
             let status = response.status().as_u16();
+            if (300..400).contains(&status) {
+                return Err(TransportError::Network {
+                    retryable: false,
+                    message: format!(
+                        "refusing HTTP {status} redirect response to prevent cross-origin credential leakage"
+                    ),
+                });
+            }
             let mut headers = BTreeMap::new();
             for (k, v) in response.headers() {
                 if let Ok(val) = v.to_str() {

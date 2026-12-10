@@ -22,13 +22,15 @@ pub use afc_charter as charter;
 pub use afc_core as core;
 
 pub use afc_adapters::{
-    DEFAULT_EXEC_HTTP_GRACE, DEFAULT_GEMINI_BASE_ENDPOINT, EXEC_CONTRACT_VERSION, EndpointPolicy,
+    AdmittedExecLease, AdmittedRunLease, CompleteRunLeaseRequest, DEFAULT_EXEC_HTTP_GRACE,
+    DEFAULT_GEMINI_BASE_ENDPOINT, DEFAULT_LEASE_TIMEOUT, EXEC_CONTRACT_VERSION, EndpointPolicy,
     ExecGateway, ExecGatewayConfig, ExecGatewayRequest, ExecGatewayResponse, ExecTeardownResponse,
     FixtureAdapter, FixtureTurn, GEMINI_PROVIDER_ID, GatewayAdapter, GatewayConfig, GeminiConfig,
-    GeminiGenerateContentAdapter, GeminiWireOptions, HandlerTransport, OpenAiConfig,
-    OpenAiResponsesAdapter, RetryModelClient, RetryPolicy, SessionIdPolicy, TurnHandler,
-    TurnHandlerConfig, build_gemini_endpoint, decode_gemini_response, encode_gemini_request,
-    validate_gemini_model_name,
+    GeminiGenerateContentAdapter, GeminiWireOptions, HandlerTransport, HeaderAlertCallback,
+    OpenAiConfig, OpenAiResponsesAdapter, OpenExecLeaseRequest, OpenRunLeaseRequest,
+    RetryModelClient, RetryPolicy, RunLeaseClient, RunLeaseClientConfig, RunSettlementState,
+    SessionIdPolicy, TurnHandler, TurnHandlerConfig, build_gemini_endpoint, decode_gemini_response,
+    encode_gemini_request, validate_gemini_model_name,
 };
 pub use afc_adapters::{
     ModelCommandReviewer, ModelReviewerConfig, ReviewerProvider, decode_review_verdict,
@@ -50,9 +52,9 @@ pub use afc_core::{
     ShellExecutorConfig, StopReason, TokenBudget, TokenUsage, ToolChoicePolicy, TurnItem,
     TurnReceipt, TurnReceiptObserver, TurnRequest, TurnResponse, WorkspaceDigestGuard,
     WorktreeDiff, WorktreeExecutor, WrapperExecutor, WrapperExecutorConfig, async_trait,
-    code_space_protocol_prompt, derive_active_claims, extract_mentions, path_matches_owned_pattern,
-    patterns_overlap, run_code_agent, split_shell_words, teardown_executor, validate_agent_name,
-    validate_allowed_patterns, validate_slice_scope,
+    code_space_protocol_prompt, derive_active_claims, extract_mentions, models_match,
+    path_matches_owned_pattern, patterns_overlap, run_code_agent, split_shell_words,
+    teardown_executor, validate_agent_name, validate_allowed_patterns, validate_slice_scope,
 };
 
 /// Bridges an [`afc_charter::CommandReviewer`] onto [`afc_core::AdvisoryReviewer`].

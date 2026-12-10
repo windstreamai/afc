@@ -196,18 +196,22 @@ There is intentionally **no `--api-key` CLI flag**. Credentials resolve **env-fi
 
 | Provider | Model Prefix Inference | Environment Variable(s) | macOS Keychain Account (`-s afc`) | Wire Auth |
 |---|---|---|---|---|
+| `windstream` | Auto-selected when `WINDSTREAM_API_KEY` is set (and `--provider` / `AFC_PROVIDER` / `AFC_GATEWAY_URL` are unset), `windstream/<model>`, or `--provider windstream` | `WINDSTREAM_API_KEY` (optional `WINDSTREAM_ORG`, `WINDSTREAM_BASE_URL` defaulting to `https://ai.windstream.ai`) | `windstream-api-key` | `Authorization: Bearer` (`/v1/runs` → `/v1/turns` → `/v1/runs/:id/complete` + Ed25519 `RunReceipt`) |
+| `gateway` | Auto-selected when `AFC_GATEWAY_URL` is set, `gateway/<model>`, or `--provider gateway` | `AFC_GATEWAY_TOKEN`, then `AFC_GATEWAY_API_KEY` (with `AFC_GATEWAY_URL` or `--endpoint`) | `gateway-token` | `Authorization: Bearer` (shared run-lease lifecycle or direct `afc.code.turn.v1` `TurnHandler`) |
 | `openai` | `gpt-*`, `o1*`, `o3*`, `o4*`, or `openai/<model>` | `OPENAI_API_KEY` | `openai-api-key` | `Authorization: Bearer` (Responses API, `store: false`) |
 | `gemini` | `gemini-*` or `gemini/<model>` | `GEMINI_API_KEY`, then `GOOGLE_API_KEY` | `gemini-api-key` | `x-goog-api-key` header (never URL query params) |
 | `anthropic` | `claude-*` or `anthropic/<model>` | `ANTHROPIC_API_KEY` | `anthropic-api-key` | `x-api-key` + `anthropic-version: 2023-06-01` (`/v1/messages`) |
-| `gateway` | `gateway/<model>` or `--provider gateway` | `AFC_GATEWAY_TOKEN`, then `AFC_GATEWAY_API_KEY` | `gateway-token` | `Authorization: Bearer` (`afc.code.turn.v1` `TurnHandler`) |
 
 Store keys once in macOS Keychain (prompts interactively without putting secrets in shell history or argv):
 
 ```bash
+security add-generic-password -U -s afc -a windstream-api-key -w
 security add-generic-password -U -s afc -a openai-api-key -w
 security add-generic-password -U -s afc -a gemini-api-key -w
 security add-generic-password -U -s afc -a anthropic-api-key -w
 ```
+
+With `WINDSTREAM_API_KEY` (or a self-hosted `AFC_GATEWAY_URL` + `AFC_GATEWAY_TOKEN`), pass `--sandbox` (and optional `--sandbox-provider <PROVIDER>`) to provision a managed remote `afc.exec.v1` sandbox lease (`/v1/exec/leases`) that automatically tears down before `/complete` so `RunState.run_receipt` (`--json`) seals both `line_items.model` and `line_items.execution`.
 
 **Model slug & environment fallbacks:** `-m <[provider/]model[-low|-medium|-high|-none]>` falls back to `AFC_MODEL` (and optional `AFC_PROVIDER` for custom bare model names). Trailing `-low`, `-medium`, `-high`, or `-none` sets reasoning effort (defaulting to `medium` when omitted; pass `--effort` to override explicitly). Ambiguous bare model names fail closed without guessing or substituting.
 
@@ -241,6 +245,8 @@ security add-generic-password -U -s afc -a anthropic-api-key -w
 | `--board <PATH>` | `AFC_BOARD` | Attach to a shared JSONL coordination board for mid-flight updates and path claims |
 | `--as <NAME>` | `AFC_AGENT` | Agent roster handle on `--board` (required when `--board` is set) |
 | `--exec-cmd <CMD>` | unset | Delegate `exec` to a sandbox CLI wrapper (argv-split, zero host shell evaluation) |
+| `--sandbox` | `false` | Provision a managed remote `afc.exec.v1` sandbox lease (`/v1/exec/leases`) torn down before `/complete` |
+| `--sandbox-provider <NAME>` | unset | Managed sandbox execution backend (e.g. `smolmachines`, `modal`, `e2b`, `auto`; implies `--sandbox`) |
 | `--max-steps <N>` | `20` | Maximum agent turns before stopping |
 | `--max-tokens <N>` | unset | Aggregate total token ceiling across turns (`--max-total-tokens` alias) |
 | `--charter <PATH>` | neutral OSS charter | JSON `CharterSpec` file path enforcing `allowed_models` and SHA-256 receipt |

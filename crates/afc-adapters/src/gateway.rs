@@ -14,12 +14,13 @@ use afc_charter::{CharterAuthorityMode, CharterReceipt};
 use afc_core::{
     AfcError, AfcResult, CONTRACT_VERSION, CharterReceiptRef, ModelClient, PromptChannels,
     ReasoningEffort, StopReason, TokenUsage, ToolChoicePolicy, TurnItem, TurnRequest, TurnResponse,
-    async_trait, parse_turn_output, validate_turn_request,
+    async_trait, finish_tool_json_schema, models_match, parse_turn_output, validate_turn_request,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::transport::{
-    EndpointPolicy, HttpRequest, HttpTransport, ReqwestTransport, TransportError,
+    EndpointPolicy, HeaderAlertCallback, HttpRequest, HttpTransport, ReqwestTransport,
+    TransportError, notify_response_alerts, validate_http_header,
 };
 
 /// Default request envelope UTF-8 byte ceiling (configurable via [`GatewayConfig`]).
@@ -95,6 +96,8 @@ pub struct GatewayTurnRequest {
     pub model: String,
     pub channels: PromptChannels,
     pub items: Vec<TurnItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<serde_json::Value>>,
     pub max_output_tokens: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
@@ -109,6 +112,8 @@ pub struct GatewayTurnRequest {
 pub struct GatewayTurnResponse {
     pub contract_version: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_model: Option<String>,
     pub provider: String,
     pub stop_reason: StopReason,
     pub items: Vec<TurnItem>,
@@ -129,7 +134,7 @@ pub struct GatewayErrorBody {
 }
 
 /// Configuration for [`GatewayAdapter`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GatewayConfig {
     pub endpoint: String,
     pub endpoint_policy: EndpointPolicy,
@@ -142,6 +147,31 @@ pub struct GatewayConfig {
     pub authority_mode: CharterAuthorityMode,
     pub supported_efforts: Vec<ReasoningEffort>,
     pub require_charter_sha256: bool,
+    pub extra_headers: BTreeMap<String, String>,
+    pub response_alert_header: Option<String>,
+    pub alert_observer: Option<HeaderAlertCallback>,
+    pub finish_only_as_tools_list: bool,
+}
+
+impl std::fmt::Debug for GatewayConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GatewayConfig")
+            .field("endpoint", &self.endpoint)
+            .field("endpoint_policy", &self.endpoint_policy)
+            .field("bearer_token", &"[REDACTED]")
+            .field("session_id", &self.session_id)
+            .field("session_id_policy", &self.session_id_policy)
+            .field("default_max_output_tokens", &self.default_max_output_tokens)
+            .field("max_request_bytes", &self.max_request_bytes)
+            .field("timeout", &self.timeout)
+            .field("authority_mode", &self.authority_mode)
+            .field("supported_efforts", &self.supported_efforts)
+            .field("require_charter_sha256", &self.require_charter_sha256)
+            .field("extra_headers", &self.extra_headers)
+            .field("response_alert_header", &self.response_alert_header)
+            .field("finish_only_as_tools_list", &self.finish_only_as_tools_list)
+            .finish()
+    }
 }
 
 impl GatewayConfig {
@@ -169,6 +199,10 @@ impl GatewayConfig {
                 ReasoningEffort::High,
             ],
             require_charter_sha256: true,
+            extra_headers: BTreeMap::new(),
+            response_alert_header: None,
+            alert_observer: None,
+            finish_only_as_tools_list: false,
         }
     }
 
@@ -209,6 +243,28 @@ impl GatewayConfig {
 
     pub fn with_require_charter_sha256(mut self, required: bool) -> Self {
         self.require_charter_sha256 = required;
+        self
+    }
+
+    pub fn with_header(mut self, name: impl AsRef<str>, value: impl AsRef<str>) -> AfcResult<Self> {
+        let (k, v) =
+            validate_http_header(name.as_ref(), value.as_ref()).map_err(map_transport_error)?;
+        self.extra_headers.insert(k, v);
+        Ok(self)
+    }
+
+    pub fn with_header_alert_observer(
+        mut self,
+        header_name: impl Into<String>,
+        observer: HeaderAlertCallback,
+    ) -> Self {
+        self.response_alert_header = Some(header_name.into());
+        self.alert_observer = Some(observer);
+        self
+    }
+
+    pub fn with_finish_only_as_tools_list(mut self, enabled: bool) -> Self {
+        self.finish_only_as_tools_list = enabled;
         self
     }
 }
@@ -257,6 +313,9 @@ impl GatewayAdapter {
             .endpoint_policy
             .validate(&config.endpoint)
             .map_err(map_transport_error)?;
+        for (name, value) in &config.extra_headers {
+            validate_http_header(name, value).map_err(map_transport_error)?;
+        }
 
         Ok(Self {
             config,
@@ -304,15 +363,24 @@ impl GatewayAdapter {
             ));
         }
 
+        let (tools, tool_choice) = if self.config.finish_only_as_tools_list
+            && request.tool_choice == Some(ToolChoicePolicy::FinishOnly)
+        {
+            (Some(vec![finish_tool_json_schema()]), None)
+        } else {
+            (None, request.tool_choice)
+        };
+
         let wire = GatewayTurnRequest {
             contract_version: CONTRACT_VERSION.to_string(),
             session_id: self.config.session_id.clone(),
             model: request.model.clone(),
             channels: request.channels.clone(),
             items: request.items.clone(),
+            tools,
             max_output_tokens,
             reasoning_effort: request.reasoning_effort,
-            tool_choice: request.tool_choice,
+            tool_choice,
             metadata: request.metadata.clone(),
         };
 
@@ -351,14 +419,34 @@ impl ModelClient for GatewayAdapter {
             });
         }
 
-        let http_req = HttpRequest::post_json(&self.validated_endpoint, body, self.config.timeout)
-            .with_bearer_token(&self.config.bearer_token);
+        let mut http_req =
+            HttpRequest::post_json(&self.validated_endpoint, body, self.config.timeout)
+                .with_bearer_token(&self.config.bearer_token);
+        for (name, value) in &self.config.extra_headers {
+            http_req = http_req.with_header(name.clone(), value.clone());
+        }
 
         let response = self
             .transport
             .send(http_req)
             .await
             .map_err(map_transport_error)?;
+
+        notify_response_alerts(
+            &response.headers,
+            self.config.response_alert_header.as_deref(),
+            self.config.alert_observer.as_ref(),
+        );
+
+        if response.is_redirect() {
+            return Err(AfcError::Transport {
+                retryable: false,
+                message: format!(
+                    "refusing HTTP {} redirect response from gateway to prevent cross-origin credential leakage",
+                    response.status
+                ),
+            });
+        }
 
         if !response.is_success() {
             return Err(map_gateway_http_error(
@@ -379,12 +467,29 @@ impl ModelClient for GatewayAdapter {
             )));
         }
 
-        if wire.model != request.model {
+        if !models_match(&request.model, &wire.model) {
             return Err(AfcError::ModelMismatch {
                 requested: request.model.clone(),
                 returned: wire.model,
             });
         }
+
+        let effective_model = if let Some(confirmed) = wire
+            .confirmed_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !models_match(&request.model, confirmed) {
+                return Err(AfcError::ModelMismatch {
+                    requested: request.model.clone(),
+                    returned: confirmed.to_string(),
+                });
+            }
+            confirmed.to_string()
+        } else {
+            wire.model
+        };
 
         if !wire.stop_reason.is_completed() {
             return Err(AfcError::IncompleteResponse {
@@ -419,7 +524,7 @@ impl ModelClient for GatewayAdapter {
         parse_turn_output(&wire.items)?;
 
         Ok(TurnResponse {
-            model: wire.model,
+            model: effective_model,
             items: wire.items,
             stop_reason: wire.stop_reason,
             usage: wire.usage,

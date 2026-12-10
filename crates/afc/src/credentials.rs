@@ -26,6 +26,8 @@ pub const ANTHROPIC_KEYCHAIN_ACCOUNT: &str = "anthropic-api-key";
 pub const GEMINI_KEYCHAIN_ACCOUNT: &str = "gemini-api-key";
 /// Keychain account name for generic AFC Turn IR HTTP gateway credentials.
 pub const GATEWAY_KEYCHAIN_ACCOUNT: &str = "gateway-token";
+/// Keychain account name for first-party Wind Stream API credentials.
+pub const FIRST_PARTY_KEYCHAIN_ACCOUNT: &str = "windstream-api-key";
 
 /// Logical provider identifier for credential lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +36,7 @@ pub enum CredentialProvider {
     Gemini,
     Anthropic,
     Gateway,
+    Windstream,
 }
 
 impl CredentialProvider {
@@ -43,6 +46,7 @@ impl CredentialProvider {
             Self::Openai => &["OPENAI_API_KEY"],
             Self::Gemini => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
             Self::Gateway => &["AFC_GATEWAY_TOKEN", "AFC_GATEWAY_API_KEY"],
+            Self::Windstream => &["WINDSTREAM_API_KEY"],
         }
     }
 
@@ -52,6 +56,7 @@ impl CredentialProvider {
             Self::Openai => OPENAI_KEYCHAIN_ACCOUNT,
             Self::Gemini => GEMINI_KEYCHAIN_ACCOUNT,
             Self::Gateway => GATEWAY_KEYCHAIN_ACCOUNT,
+            Self::Windstream => FIRST_PARTY_KEYCHAIN_ACCOUNT,
         }
     }
 
@@ -61,6 +66,7 @@ impl CredentialProvider {
             Self::Openai => "openai",
             Self::Gemini => "gemini",
             Self::Gateway => "gateway",
+            Self::Windstream => "windstream",
         }
     }
 }
@@ -217,6 +223,7 @@ pub fn build_active_secret_redactor(active_secret: &str) -> SecretRedactor {
         "ANTHROPIC_API_KEY",
         "AFC_GATEWAY_TOKEN",
         "AFC_GATEWAY_API_KEY",
+        "WINDSTREAM_API_KEY",
     ] {
         if let Ok(val) = std::env::var(env_name) {
             let trimmed = val.trim();
@@ -463,5 +470,53 @@ mod tests {
                 .redact("auth=gw-keychain-secret-333")
                 .contains("gw-keychain-secret-333")
         );
+    }
+
+    #[test]
+    fn windstream_resolves_env_first_then_keychain_and_honors_no_keychain() {
+        let synthetic_env = ["ws_", "test_env_credential_112233"].concat();
+        let from_env = resolve_provider_credential_with(
+            CredentialProvider::Windstream,
+            &CredentialOptions::default(),
+            |name| {
+                assert_eq!(name, "WINDSTREAM_API_KEY");
+                Some(synthetic_env.clone())
+            },
+            |_svc, _acct| panic!("keychain must not run when WINDSTREAM_API_KEY is set"),
+        )
+        .expect("WINDSTREAM_API_KEY resolves first");
+        assert_eq!(from_env.secret, synthetic_env);
+        assert_eq!(
+            from_env.source,
+            CredentialSource::EnvVar("WINDSTREAM_API_KEY")
+        );
+
+        let synthetic_kc = ["wso_", "test_keychain_credential_445566"].concat();
+        let from_kc = resolve_provider_credential_with(
+            CredentialProvider::Windstream,
+            &CredentialOptions::default(),
+            |_name| None,
+            |svc, acct| {
+                assert_eq!(svc, DEFAULT_KEYCHAIN_SERVICE);
+                assert_eq!(acct, FIRST_PARTY_KEYCHAIN_ACCOUNT);
+                Ok(Some(synthetic_kc.clone()))
+            },
+        )
+        .expect("Keychain fallback resolves windstream-api-key");
+        assert_eq!(from_kc.secret, synthetic_kc);
+
+        let disabled = CredentialOptions {
+            keychain_service: DEFAULT_KEYCHAIN_SERVICE.to_string(),
+            use_keychain: false,
+        };
+        let err = resolve_provider_credential_with(
+            CredentialProvider::Windstream,
+            &disabled,
+            |_name| None,
+            |_svc, _acct| panic!("keychain must not run when --no-keychain is set"),
+        )
+        .expect_err("must fail closed");
+        assert!(err.contains("WINDSTREAM_API_KEY"));
+        assert!(err.contains("--no-keychain"));
     }
 }

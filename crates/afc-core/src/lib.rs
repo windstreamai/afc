@@ -62,7 +62,7 @@ pub use protocol::{
     CONTRACT_VERSION, EXEC_TOOL_NAME, FINISH_TOOL_NAME, MAX_CALL_ID_LEN, MAX_CHANGED_FILES,
     MAX_CONTENT_BYTES, MAX_FILE_PATH_BYTES, MAX_HISTORY_ITEMS, MAX_OPAQUE_STATE_BYTES,
     ParsedToolCall, ParsedTurnOutput, code_space_protocol_prompt, exec_tool_json_schema,
-    finish_tool_json_schema, parse_turn_output, validate_call_id, validate_channels,
+    finish_tool_json_schema, models_match, parse_turn_output, validate_call_id, validate_channels,
     validate_history, validate_tool_call, validate_turn_item, validate_turn_request,
 };
 pub use redact::{

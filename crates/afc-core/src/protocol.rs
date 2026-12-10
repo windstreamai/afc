@@ -398,6 +398,120 @@ pub fn validate_turn_request(request: &TurnRequest) -> AfcResult<()> {
     validate_history(&request.items)
 }
 
+fn split_vendor_prefix(slug: &str) -> (Option<&'static str>, &str) {
+    let trimmed = slug.trim();
+    if trimmed.len() > 4 && trimmed[..4].eq_ignore_ascii_case("@cf/") {
+        return (Some("@cf"), trimmed);
+    }
+    if let Some((vendor, rest)) = trimmed.split_once('/') {
+        let rest = rest.trim();
+        if !rest.is_empty() {
+            if vendor.eq_ignore_ascii_case("openai") {
+                return (Some("openai"), rest);
+            }
+            if vendor.eq_ignore_ascii_case("anthropic") {
+                return (Some("anthropic"), rest);
+            }
+            if vendor.eq_ignore_ascii_case("google") || vendor.eq_ignore_ascii_case("gemini") {
+                return (Some("google"), rest);
+            }
+        }
+    }
+    (None, trimmed)
+}
+
+fn infer_model_vendor_family(slug: &str) -> Option<&'static str> {
+    let (explicit, bare) = split_vendor_prefix(slug);
+    if explicit.is_some() {
+        return explicit;
+    }
+    let lower = bare.to_ascii_lowercase();
+    if lower.starts_with("gpt-")
+        || lower == "o1"
+        || lower.starts_with("o1-")
+        || lower == "o3"
+        || lower.starts_with("o3-")
+        || lower == "o4"
+        || lower.starts_with("o4-")
+        || lower.starts_with("codex-")
+    {
+        Some("openai")
+    } else if lower.starts_with("claude-") {
+        Some("anthropic")
+    } else if lower.starts_with("gemini-") {
+        Some("google")
+    } else {
+        None
+    }
+}
+
+fn is_snapshot_suffix(suffix: &str) -> bool {
+    let bytes = suffix.as_bytes();
+    // 1. YYYYMMDD (8 digits, e.g. `20260514`).
+    if bytes.len() == 8 && bytes.iter().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    // 2. YYYY-MM-DD (10 bytes, e.g. `2026-08-15`).
+    if bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[..4].iter().all(|b| b.is_ascii_digit())
+        && bytes[5..7].iter().all(|b| b.is_ascii_digit())
+        && bytes[8..10].iter().all(|b| b.is_ascii_digit())
+    {
+        return true;
+    }
+    // 3. Numeric snapshot revision `NNN` (3 digits, e.g. `001`, `002`), optionally `-<digits>`.
+    if let Some((head, tail)) = suffix.split_once('-') {
+        head.len() == 3
+            && head.bytes().all(|b| b.is_ascii_digit())
+            && !tail.is_empty()
+            && tail.len() <= 8
+            && tail.bytes().all(|b| b.is_ascii_digit())
+    } else {
+        bytes.len() == 3 && bytes.iter().all(|b| b.is_ascii_digit())
+    }
+}
+
+/// Fail-closed model confirmation matcher supporting `<vendor>/<model>` gateway slugs
+/// (`openai/*`, `anthropic/*`, `google/*`, `@cf/*`) against dated or numeric upstream
+/// `confirmed_model` snapshots while rejecting cross-family or cross-tier substitutions.
+pub fn models_match(requested: &str, confirmed: &str) -> bool {
+    let req_raw = requested.trim();
+    let act_raw = confirmed.trim();
+    if req_raw.is_empty() || act_raw.is_empty() {
+        return false;
+    }
+    if req_raw == act_raw {
+        return true;
+    }
+
+    let req_family = infer_model_vendor_family(req_raw);
+    let act_family = infer_model_vendor_family(act_raw);
+    if let (Some(rf), Some(af)) = (req_family, act_family)
+        && rf != af
+    {
+        return false;
+    }
+    if req_family == Some("@cf") && act_family != Some("@cf") {
+        return false;
+    }
+
+    let (_, req_base) = split_vendor_prefix(req_raw);
+    let (_, act_base) = split_vendor_prefix(act_raw);
+    if req_base == act_base {
+        return true;
+    }
+
+    let Some(rest) = act_base.strip_prefix(req_base) else {
+        return false;
+    };
+    let Some(suffix) = rest.strip_prefix('-') else {
+        return false;
+    };
+    is_snapshot_suffix(suffix)
+}
+
 /// Generates the canonical protocol prompt for the bounded `code` functional space.
 ///
 /// This prompt belongs strictly in `PromptChannels::protocol` and never embeds
@@ -485,4 +599,61 @@ pub fn finish_tool_json_schema() -> Value {
             "additionalProperties": false
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn models_match_accepts_vendor_slugs_and_dated_snapshots_while_rejecting_substitutions() {
+        // Exact & vendor-prefixed matches.
+        assert!(models_match("openai/gpt-6.1-sol", "openai/gpt-6.1-sol"));
+        assert!(models_match("openai/gpt-6.1-sol", "gpt-6.1-sol"));
+        assert!(models_match("openai/gpt-6.1-sol", "gpt-6.1-sol-2026-08-15"));
+        assert!(models_match(
+            "openai/gpt-6.1-sol",
+            "openai/gpt-6.1-sol-2026-08-15"
+        ));
+        assert!(models_match(
+            "anthropic/claude-sonnet-5-5",
+            "claude-sonnet-5-5-20260514"
+        ));
+        assert!(models_match(
+            "anthropic/claude-sonnet-5-5",
+            "anthropic/claude-sonnet-5-5-20260514"
+        ));
+        assert!(models_match("google/gemini-4-neon", "gemini-4-neon-001"));
+        assert!(models_match(
+            "google/gemini-2.5-pro",
+            "google/gemini-2.5-pro-002-1"
+        ));
+        assert!(models_match(
+            "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+            "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+        ));
+        assert!(models_match(
+            "@cf/meta/llama-3.3-70b-instruct",
+            "@cf/meta/llama-3.3-70b-instruct-20260514"
+        ));
+
+        // Fail-closed rejections: cross-tier, cross-family, preview/lite suffixes, empty.
+        assert!(!models_match("openai/gpt-6.1-sol", "gpt-6.1-sol-mini"));
+        assert!(!models_match("openai/gpt-6.1-sol", "gpt-5-mini-2026-08-15"));
+        assert!(!models_match(
+            "anthropic/claude-sonnet-5-5",
+            "claude-haiku-5-5-20260514"
+        ));
+        assert!(!models_match("google/gemini-4-neon", "gemini-4-neon-lite"));
+        assert!(!models_match(
+            "openai/claude-sonnet-5-5",
+            "claude-sonnet-5-5-20260514"
+        ));
+        assert!(!models_match(
+            "@cf/meta/llama-3.3-70b-instruct",
+            "meta/llama-3.3-70b-instruct"
+        ));
+        assert!(!models_match("", "gpt-6.1-sol"));
+        assert!(!models_match("gpt-6.1-sol", ""));
+    }
 }
