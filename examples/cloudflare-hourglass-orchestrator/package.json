@@ -1,0 +1,16 @@
+{
+  "name": "@afc/cloudflare-hourglass-orchestrator",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "description": "First-principles Cloudflare Workflows + SQLite Durable Objects + Hourglass Containers orchestrator for AFC",
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}
