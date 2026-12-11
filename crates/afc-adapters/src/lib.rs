@@ -20,6 +20,7 @@ pub mod gateway;
 pub mod gemini;
 pub mod handler;
 pub mod lease;
+pub mod lmstudio;
 pub mod openai;
 pub mod retry;
 pub mod reviewer;
@@ -50,6 +51,10 @@ pub use gemini::{
 pub use handler::{
     Authenticator, CallerAuthority, CharterResolver, HandlerTransport, ModelCompleter,
     ModelCompletionInput, ModelCompletionOutput, TurnHandler, TurnHandlerConfig, UsageRecorder,
+};
+pub use lmstudio::{
+    DEFAULT_LMSTUDIO_ENDPOINT, LMSTUDIO_PROVIDER_ID, LmStudioConfig, LmStudioResponsesAdapter,
+    WireTrace, decode_lmstudio_response, encode_lmstudio_request,
 };
 pub use openai::{
     DEFAULT_OPENAI_MAX_OUTPUT_TOKENS, DEFAULT_OPENAI_RESPONSES_ENDPOINT, DEFAULT_OPENAI_TIMEOUT,

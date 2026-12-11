@@ -672,7 +672,7 @@ async fn run_code_agent_inner(
         )
         .await?;
 
-        let response = match query_with_keep_alive_and_cancel(
+        let (response, rejection) = match query_with_keep_alive_and_cancel(
             effects,
             &request,
             &control,
@@ -680,7 +680,8 @@ async fn run_code_agent_inner(
         )
         .await
         {
-            Ok(resp) => resp,
+            Ok(resp) => (resp, None),
+            Err(AfcError::RejectedResponse { response, source }) => (*response, Some(source)),
             Err(AfcError::Cancelled(msg)) => {
                 state.status = RunStatus::Cancelled;
                 state.error = Some(msg);
@@ -708,6 +709,10 @@ async fn run_code_agent_inner(
             && let Err(err) = observer.on_receipt(&receipt)
         {
             return fail_and_persist(&mut state, effects, &mut event_seq, err).await;
+        }
+
+        if let Some(err) = rejection {
+            return fail_and_persist(&mut state, effects, &mut event_seq, *err).await;
         }
 
         // Fail-closed model confirmation: never accept a silent model substitution.

@@ -13,14 +13,14 @@ use afc::{
     CharterReceiptRef, CharterSpec, CodeSpaceRunner, CommandExecutor, CompleteRunLeaseRequest,
     DEFAULT_TEARDOWN_TIMEOUT, EndpointPolicy, EventSink, ExecGateway, ExecGatewayConfig,
     FileBoardStore, FixtureAdapter, FixtureTurn, GatewayAdapter, GatewayConfig, GeminiConfig,
-    GeminiGenerateContentAdapter, HeaderAlertCallback, JsonRunStore, ModelClient,
-    ModelCommandReviewer, ModelReviewerConfig, NewBoardPost, NoopEventSink, OpenAiConfig,
-    OpenAiResponsesAdapter, OpenExecLeaseRequest, OpenRunLeaseRequest, PathClaim, PostKind,
-    PromptApprovalGate, ReasoningEffort, RetryModelClient, RetryPolicy, ReviewerProvider,
-    RunControl, RunLeaseClient, RunLeaseClientConfig, RunSettlementState, RunState, RunStatus,
-    RunStore, SecretRedactor, SessionIdPolicy, ShellExecutor, ShellExecutorConfig, TurnItem,
-    WrapperExecutor, WrapperExecutorConfig, split_shell_words, teardown_executor,
-    validate_gemini_model_name,
+    GeminiGenerateContentAdapter, HeaderAlertCallback, JsonRunStore, LmStudioConfig,
+    LmStudioResponsesAdapter, ModelClient, ModelCommandReviewer, ModelReviewerConfig, NewBoardPost,
+    NoopEventSink, OpenAiConfig, OpenAiResponsesAdapter, OpenExecLeaseRequest, OpenRunLeaseRequest,
+    PathClaim, PostKind, PromptApprovalGate, ReasoningEffort, RetryModelClient, RetryPolicy,
+    ReviewerProvider, RunControl, RunLeaseClient, RunLeaseClientConfig, RunSettlementState,
+    RunState, RunStatus, RunStore, SecretRedactor, SessionIdPolicy, ShellExecutor,
+    ShellExecutorConfig, TurnItem, WireTrace, WrapperExecutor, WrapperExecutorConfig,
+    split_shell_words, teardown_executor, validate_gemini_model_name,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use credentials::{
@@ -46,6 +46,8 @@ const ACCOUNT_ALERT_HEADER: &str = "x-ws-account-alert";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum ProviderArg {
+    /// LM Studio Responses API (optional LM_STUDIO_API_TOKEN, no Keychain lookup)
+    Lmstudio,
     /// OpenAI Responses API (OPENAI_API_KEY env var, or read-only macOS Keychain fallback)
     Openai,
     /// Google Gemini generateContent API (GEMINI_API_KEY/GOOGLE_API_KEY env var, or macOS Keychain fallback)
@@ -61,6 +63,7 @@ enum ProviderArg {
 impl From<ProviderArg> for CredentialProvider {
     fn from(value: ProviderArg) -> Self {
         match value {
+            ProviderArg::Lmstudio => Self::Lmstudio,
             ProviderArg::Anthropic => Self::Anthropic,
             ProviderArg::Openai => Self::Openai,
             ProviderArg::Gemini => Self::Gemini,
@@ -93,7 +96,7 @@ impl EffortArg {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Run a bounded `code` space task against an OpenAI, Gemini, or Anthropic model.
+    /// Run a bounded `code` space task against a cloud or LM Studio model.
     ///
     /// Pass a consolidated model slug with `-m` (e.g. `-m gemini-4-carbon-high`,
     /// `-m gpt-6-astra`, `-m anthropic/claude-sonnet-5-5`, or `-m openai/custom-model-medium`),
@@ -122,6 +125,9 @@ enum Commands {
         /// Directory where the durable JSON run snapshot and JSONL event log are saved.
         #[arg(long)]
         output_dir: Option<PathBuf>,
+        /// Save redacted LM Studio request/response bodies as <run_id>.wire.jsonl.
+        #[arg(long, requires = "output_dir")]
+        trace_wire: bool,
         /// Enforce fail-closed read-only workspace execution (rolls back mutations on violation).
         #[arg(long, conflicts_with_all = ["allow_paths", "exec_endpoint"])]
         read_only: bool,
@@ -170,7 +176,7 @@ enum Commands {
         charter: Option<PathBuf>,
 
         // --- Hidden plumbing & backwards-compatibility flags ---
-        /// Explicit model provider (`openai`, `gemini`, `anthropic`, `gateway`, or `windstream`; falls back to `AFC_PROVIDER`).
+        /// Explicit model provider (including `lmstudio`; falls back to `AFC_PROVIDER`).
         #[arg(long, value_enum, hide = true)]
         provider: Option<ProviderArg>,
         /// Legacy alias for `--effort none`.
@@ -207,7 +213,7 @@ enum Commands {
         #[arg(long, default_value_t = 2, hide = true)]
         retries: u32,
         /// Optional endpoint override (validated strictly by the provider's EndpointPolicy).
-        #[arg(long, hide = true)]
+        #[arg(long)]
         endpoint: Option<String>,
         /// Caller/run session identifier sent in `GatewayTurnRequest` (`AFC_SESSION_ID` fallback).
         #[arg(long, hide = true)]
@@ -406,6 +412,7 @@ fn build_provider_client(
     retries: u32,
     redactor: &SecretRedactor,
     quiet_or_json: bool,
+    wire_trace: Option<Arc<WireTrace>>,
 ) -> Result<Arc<dyn ModelClient>, String> {
     build_provider_client_with_gateway_opts(
         provider,
@@ -423,6 +430,7 @@ fn build_provider_client(
         retries,
         redactor,
         quiet_or_json,
+        wire_trace,
     )
 }
 
@@ -443,8 +451,28 @@ fn build_provider_client_with_gateway_opts(
     retries: u32,
     redactor: &SecretRedactor,
     quiet_or_json: bool,
+    wire_trace: Option<Arc<WireTrace>>,
 ) -> Result<Arc<dyn ModelClient>, String> {
     let base: Arc<dyn ModelClient> = match provider {
+        ProviderArg::Lmstudio => {
+            let mut config = LmStudioConfig {
+                timeout,
+                api_token: (!api_key.is_empty()).then(|| api_key.to_string()),
+                ..LmStudioConfig::default()
+            };
+            if let Some(endpoint) = endpoint {
+                config.endpoint = endpoint;
+            }
+            if let Some(tokens) = max_output_tokens {
+                config.max_output_tokens = tokens;
+            }
+            let mut adapter = LmStudioResponsesAdapter::new(config)
+                .map_err(|e| format!("invalid LM Studio adapter configuration: {e}"))?;
+            if let Some(trace) = wire_trace {
+                adapter = adapter.with_trace(trace);
+            }
+            Arc::new(adapter)
+        }
         ProviderArg::Anthropic => {
             let mut cfg = afc::AnthropicConfig::new(api_key).with_timeout(timeout);
             if let Some(ep) = endpoint {
@@ -578,7 +606,10 @@ fn resolve_gateway_target_mode(
                 )
             }
         }
-        ProviderArg::Openai | ProviderArg::Gemini | ProviderArg::Anthropic => {
+        ProviderArg::Openai
+        | ProviderArg::Gemini
+        | ProviderArg::Anthropic
+        | ProviderArg::Lmstudio => {
             if sandbox_requested {
                 return Err(
                     "--sandbox requires --provider windstream (or --provider gateway with AFC_GATEWAY_URL)"
@@ -639,6 +670,7 @@ async fn run_live(
     reviewer_endpoint: Option<String>,
     charter_path: Option<PathBuf>,
     output_dir: Option<PathBuf>,
+    trace_wire: bool,
     keychain_service: String,
     no_keychain: bool,
     yes: bool,
@@ -652,6 +684,19 @@ async fn run_live(
     }
     if task.trim().is_empty() {
         return Err("task prompt must be non-empty".to_string());
+    }
+    if trace_wire && provider != ProviderArg::Lmstudio {
+        return Err("--trace-wire currently requires the lmstudio provider".into());
+    }
+    if provider == ProviderArg::Lmstudio
+        && let Some(effort) = effort
+    {
+        return Err(afc::AfcError::UnsupportedReasoningEffort {
+            effort,
+            adapter: "lmstudio".into(),
+            reason: "model effort support is not confirmed; use --effort none".into(),
+        }
+        .to_string());
     }
     if !cwd.is_dir() {
         return Err(format!(
@@ -718,6 +763,26 @@ async fn run_live(
     if let Some(token) = &exec_token {
         redactor.register_secret(token.clone());
     }
+    let local_run_id =
+        (provider == ProviderArg::Lmstudio).then(|| uuid::Uuid::new_v4().to_string());
+    let wire_trace = if trace_wire {
+        let run_id = local_run_id
+            .as_deref()
+            .expect("local trace provider checked");
+        let dir = output_dir
+            .as_ref()
+            .ok_or("--trace-wire requires --output-dir")?;
+        Some(Arc::new(
+            WireTrace::create(
+                &dir.join(format!("{run_id}.wire.jsonl")),
+                run_id,
+                redactor.clone(),
+            )
+            .map_err(|e| format!("cannot create wire trace: {e}"))?,
+        ))
+    } else {
+        None
+    };
 
     let is_run_lease_mode = matches!(gateway_target, Some(GatewayTargetMode::RunLease { .. }));
     let (authority_mode, loaded_charter) =
@@ -754,7 +819,7 @@ async fn run_live(
             ProviderArg::Anthropic => ReviewerProvider::Anthropic,
             ProviderArg::Openai => ReviewerProvider::Openai,
             ProviderArg::Gemini => ReviewerProvider::Gemini,
-            ProviderArg::Gateway | ProviderArg::Windstream => {
+            ProviderArg::Gateway | ProviderArg::Windstream | ProviderArg::Lmstudio => {
                 return Err(
                     "--reviewer-provider supports only direct providers (openai, gemini, or anthropic)"
                         .to_string(),
@@ -972,6 +1037,7 @@ async fn run_live(
                 retries,
                 &redactor,
                 json_output || quiet,
+                None,
             ) {
                 Ok(client) => client,
                 Err(err) => {
@@ -1003,6 +1069,7 @@ async fn run_live(
                 retries,
                 &redactor,
                 json_output || quiet,
+                None,
             )?
         }
         None => build_provider_client(
@@ -1017,6 +1084,7 @@ async fn run_live(
             retries,
             &redactor,
             json_output || quiet,
+            wire_trace,
         )?,
     };
 
@@ -1209,6 +1277,8 @@ async fn run_live(
         .with_control(control.clone());
     if let Some((_, ref admitted)) = active_lease {
         runner = runner.with_run_id(admitted.run_id.clone());
+    } else if let Some(run_id) = local_run_id {
+        runner = runner.with_run_id(run_id);
     }
     if let Some(charter) = loaded_charter {
         runner = runner.with_charter(charter, authority_mode);
@@ -1816,10 +1886,11 @@ fn print_quiet_summary(state: &RunState, redactor: Option<&SecretRedactor>) {
     println!("{}", format_quiet_summary(state, redactor));
 }
 
-const VALID_PROVIDERS: &str = "openai, gemini, anthropic, gateway, windstream";
+const VALID_PROVIDERS: &str = "openai, gemini, anthropic, gateway, windstream, lmstudio";
 
 fn parse_provider_name(raw: &str) -> Option<ProviderArg> {
     match raw.trim().to_ascii_lowercase().as_str() {
+        "lmstudio" => Some(ProviderArg::Lmstudio),
         "openai" => Some(ProviderArg::Openai),
         "gemini" => Some(ProviderArg::Gemini),
         "anthropic" => Some(ProviderArg::Anthropic),
@@ -1951,6 +2022,39 @@ fn resolve_model_spec_with_env(
             None => Ok(None),
         }
     };
+
+    // Local model IDs are opaque: preserve vendor prefixes and effort-like suffixes.
+    // An explicit local selection also wins over ambient gateway/cloud credentials.
+    let local_prefix = raw_model
+        .split_once('/')
+        .filter(|(head, _)| head.trim().eq_ignore_ascii_case("lmstudio"))
+        .map(|(_, rest)| rest.trim());
+    let local_selected = cli_provider == Some(ProviderArg::Lmstudio)
+        || (cli_provider.is_none()
+            && env_provider.as_deref().and_then(parse_provider_name)
+                == Some(ProviderArg::Lmstudio));
+    if local_prefix.is_some() || local_selected {
+        if local_prefix.is_some()
+            && (cli_provider.is_some_and(|p| p != ProviderArg::Lmstudio)
+                || (cli_provider.is_none()
+                    && !model_from_cli
+                    && parse_env_prov()?.is_some_and(|p| p != ProviderArg::Lmstudio)))
+        {
+            return Err(
+                "conflicting provider: lmstudio/ prefix disagrees with provider selection".into(),
+            );
+        }
+        let wire_model = local_prefix.unwrap_or(&raw_model);
+        if wire_model.is_empty() {
+            return Err("--model must be a non-empty model identifier".into());
+        }
+        let effort = if cli_no_effort {
+            None
+        } else {
+            cli_effort.and_then(EffortArg::into_reasoning_effort)
+        };
+        return Ok((ProviderArg::Lmstudio, wire_model.into(), effort));
+    }
 
     // Check for explicit `gateway/` or `windstream/` prefix in `--model`.
     let explicit_gw_prefix = match raw_model.split_once('/') {
@@ -2202,6 +2306,7 @@ async fn main() -> ExitCode {
             quiet,
             json,
             output_dir,
+            trace_wire,
             read_only,
             allow_paths,
             worktree,
@@ -2311,6 +2416,7 @@ async fn main() -> ExitCode {
                 reviewer_endpoint,
                 charter,
                 output_dir,
+                trace_wire,
                 keychain_service,
                 no_keychain,
                 yes,
@@ -2347,6 +2453,76 @@ mod tests {
     use super::*;
     use afc::{FinishPayload, PromptChannels, RunStatus};
 
+    #[test]
+    fn local_model_selection_preserves_ids_and_ignores_cloud_defaults() {
+        for (provider, cli_model, env_provider, env_model) in [
+            (None, Some("lmstudio/openai/local-coder-high"), None, None),
+            (
+                Some(ProviderArg::Lmstudio),
+                Some("openai/local-coder-high"),
+                None,
+                None,
+            ),
+            (
+                None,
+                Some("openai/local-coder-high"),
+                Some("lmstudio"),
+                None,
+            ),
+            (
+                None,
+                None,
+                Some("lmstudio"),
+                Some("openai/local-coder-high"),
+            ),
+            (
+                None,
+                Some("lmstudio/openai/local-coder-high"),
+                Some("gateway"),
+                None,
+            ),
+        ] {
+            let (p, m, effort) = resolve_model_spec_with_env(
+                provider,
+                cli_model.map(String::from),
+                None,
+                false,
+                env_provider.map(String::from),
+                env_model.map(String::from),
+                true,
+                true,
+            )
+            .unwrap();
+            assert_eq!(p, ProviderArg::Lmstudio);
+            assert_eq!(m, "openai/local-coder-high");
+            assert_eq!(effort, None);
+        }
+        assert!(
+            resolve_model_spec(
+                Some(ProviderArg::Openai),
+                Some("lmstudio/model".into()),
+                None,
+                false,
+                None,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_model_spec(None, Some("lmstudio/".into()), None, false, None, None).is_err()
+        );
+        let (_, model, effort) = resolve_model_spec(
+            None,
+            Some("lmstudio/model-high".into()),
+            Some(EffortArg::High),
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(model, "model-high");
+        assert_eq!(effort, Some(ReasoningEffort::High));
+    }
     #[test]
     fn resolve_model_spec_parses_agy_style_slugs_and_fails_closed() {
         // Bare provider-prefixed model defaults to Medium effort.
@@ -2577,6 +2753,7 @@ mod tests {
             0,
             &redactor,
             true,
+            None,
         ) {
             Ok(_) => panic!("expected missing endpoint error"),
             Err(e) => e,
@@ -2599,6 +2776,7 @@ mod tests {
             0,
             &redactor,
             true,
+            None,
         ) {
             Ok(_) => panic!("expected plain HTTP rejection"),
             Err(e) => e,
@@ -2622,6 +2800,7 @@ mod tests {
                 2,
                 &redactor,
                 true,
+                None,
             )
             .is_ok()
         );
@@ -2638,6 +2817,7 @@ mod tests {
                 0,
                 &redactor,
                 true,
+                None,
             )
             .is_ok()
         );

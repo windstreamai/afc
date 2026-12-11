@@ -553,7 +553,7 @@ pub fn decode_responses_response(raw: &Value, expected_model: &str) -> AfcResult
     })
 }
 
-fn decode_usage(value: &Value) -> Option<TokenUsage> {
+pub(crate) fn decode_usage(value: &Value) -> Option<TokenUsage> {
     let input_tokens = value.get("input_tokens")?.as_u64()?;
     let output_tokens = value.get("output_tokens")?.as_u64()?;
     let reasoning_tokens = value

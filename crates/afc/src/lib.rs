@@ -18,6 +18,10 @@ pub use afc_adapters::anthropic::{
 };
 
 pub use afc_adapters as adapters;
+pub use afc_adapters::lmstudio::{
+    DEFAULT_LMSTUDIO_ENDPOINT, LMSTUDIO_PROVIDER_ID, LmStudioConfig, LmStudioResponsesAdapter,
+    WireTrace, decode_lmstudio_response, encode_lmstudio_request,
+};
 pub use afc_charter as charter;
 pub use afc_core as core;
 

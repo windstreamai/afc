@@ -1118,6 +1118,70 @@ async fn agent_rejects_reused_call_id_across_turns() {
 }
 
 #[tokio::test]
+async fn adapter_rejection_records_usage_and_charges_budget_without_executing() {
+    for budget_limit in [1000, 1] {
+        let executor = Arc::new(CountingExecutor::new(""));
+        let store = Arc::new(MemoryRunStore::new());
+        let budget = Arc::new(afc_core::TokenBudget::new(
+            Some(budget_limit),
+            RunControl::new(),
+        ));
+        // Even a faulty adapter including an action in rejected metadata cannot execute it.
+        let response = ok_response(
+            "model-a",
+            vec![TurnItem::ToolCall {
+                call_id: "rejected".into(),
+                tool: CodeToolCall::Exec {
+                    command: "touch never".into(),
+                    timeout_secs: None,
+                },
+            }],
+        );
+        let effects = AgentEffects {
+            model: Arc::new(ScriptedModel::new(vec![Err(AfcError::RejectedResponse {
+                response: Box::new(response),
+                source: Box::new(AfcError::InvalidProtocol("bad wire arguments".into())),
+            })])),
+            executor: executor.clone(),
+            approval: Arc::new(AlwaysApprove),
+            reviewer: None,
+            store: store.clone(),
+            events: None,
+        };
+        let err = run_code_agent(
+            AgentOptions::new("task", "/tmp", "model-a", default_channels())
+                .with_receipt_observer(budget.clone()),
+            &effects,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.error_code(),
+            if budget_limit == 1 {
+                "budget_exceeded"
+            } else {
+                "invalid_protocol"
+            }
+        );
+        assert_eq!(budget.used_tokens(), 140);
+        assert!(executor.calls.lock().unwrap().is_empty());
+        let snapshot = store.latest_snapshot().unwrap();
+        assert_eq!(snapshot.status, RunStatus::Failed);
+        assert_eq!(snapshot.receipts.len(), 1);
+        assert_eq!(
+            snapshot.receipts[0].usage.as_ref().unwrap().total_tokens,
+            Some(140)
+        );
+        assert!(
+            !snapshot
+                .items
+                .iter()
+                .any(|item| matches!(item, TurnItem::ToolCall { .. }))
+        );
+    }
+}
+
+#[tokio::test]
 async fn agent_reaches_step_limit_cleanly_when_max_steps_exhausted() {
     let model = Arc::new(ScriptedModel::new(vec![Ok(ok_response(
         "model-a",

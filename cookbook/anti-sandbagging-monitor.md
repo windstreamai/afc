@@ -45,6 +45,8 @@ real time.
 
 ## Explore more with AFC
 
+- **Diagnose a local model:** Follow [Diagnose a Local Model](local-model-diagnostics.md) to compare Bionic and AFC with a passive observer before introducing coaching. Use a separate evidence workspace for the observer, especially while the worker is editing.
+
 - **Monitor your interactive harness directly:** *"Run a periodic `afc run -m gemini-4-neon --read-only -yq` check on `git diff --stat` and our command log while you work, and surface any wheel-spinning immediately."*
 - **Enforce an edit-ratio circuit breaker:** *"If polling or wait commands exceed 30% of steps with zero `git diff` growth across two Neon checks, stop and bring the blocker to me."*
 - **Supervise a parallel swarm:** *"Have one `neon-monitor` watch all `--worktree` workers on `.afc/board.jsonl` and nudge whichever slice stalls."*
