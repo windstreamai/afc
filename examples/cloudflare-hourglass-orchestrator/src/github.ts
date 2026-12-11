@@ -281,7 +281,7 @@ export async function fetchGitHubTarballStream(
     },
   );
 
-  if (!res.ok || !res.body) {
+  if (res.status !== 200 || !res.body) {
     throw new GatewayProtocolError(
       res.status >= 500 ? 502 : 422,
       "github_tarball_failed",

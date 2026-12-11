@@ -12,6 +12,7 @@ import type {
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8");
+const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
@@ -67,6 +68,10 @@ async function collectReadableStreamBytes(stream: ReadableStream<Uint8Array>): P
       const { done, value } = await reader.read();
       if (done) break;
       if (value && value.byteLength > 0) {
+        if (total + value.byteLength > MAX_ARCHIVE_BYTES) {
+          await reader.cancel();
+          throw new GatewayProtocolError(413, "sandbox_archive_too_large", "repository archive exceeds 64 MiB");
+        }
         chunks.push(value);
         total += value.byteLength;
       }
@@ -641,8 +646,21 @@ class RemoteHourglassHttpBackend implements RawTransportBackend {
 
   async putArchiveStream(stream: ReadableStream<Uint8Array>): Promise<void> {
     const archiveBytes = await collectReadableStreamBytes(stream);
+    if (archiveBytes.length < 18 || archiveBytes[0] !== 0x1f || archiveBytes[1] !== 0x8b || archiveBytes[2] !== 0x08) {
+      throw new GatewayProtocolError(502, "sandbox_archive_failed", "repository archive is empty or not gzip");
+    }
+    const expectedDigest = await sha256Hex(archiveBytes);
     const tempTarPath = "/tmp/hourglass-baseline.tar.gz";
     await this.writeBinaryViaExec(tempTarPath, archiveBytes);
+    const integrity = await this.execRaw(
+      `test "$(wc -c < ${shellSingleQuote(tempTarPath)})" -eq ${archiveBytes.byteLength} && ` +
+        `printf '%s  %s\\n' '${expectedDigest}' ${shellSingleQuote(tempTarPath)} | sha256sum -c - >/dev/null && ` +
+        `gzip -t ${shellSingleQuote(tempTarPath)}`,
+      60_000,
+    );
+    if (integrity.exit_code !== 0 || integrity.timed_out) {
+      throw new GatewayProtocolError(502, "sandbox_archive_failed", "repository archive failed size, digest, or gzip verification");
+    }
     const unpackRes = await this.execRaw(
       "mkdir -p /workspace && rm -rf /workspace/* /workspace/.[!.]* /workspace/..?* 2>/dev/null || true; tar -xzf /tmp/hourglass-baseline.tar.gz --strip-components=1 -C /workspace && rm -f /tmp/hourglass-baseline.tar.gz",
       120_000,

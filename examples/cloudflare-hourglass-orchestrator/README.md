@@ -88,3 +88,7 @@ registered active secret or a recognized credential pattern.
 
 All example values and credentials in automated tests are synthetic. Live runs
 are opt-in and are not part of the default test command.
+
+Repository archives are limited to 64 MiB. Remote staging requires `wc`,
+`sha256sum`, and `gzip` in the guest image and verifies exact length, digest,
+and gzip integrity before extraction. Partial HTTP archive responses are rejected.
