@@ -6,6 +6,7 @@ Each recipe anchors on the concise **`afc` Reference Pattern**, followed by a co
 
 | Recipe | What it shows | Providers / Tools |
 | --- | --- | --- |
+| [**Observability-Driven Feature Development**](observability-driven-development.md) | Wire lightweight structured tracing/logs up front (`JSONL` / OpenTelemetry / [`trail`](https://github.com/windstreamai/trail)), then have `afc` query live spans, errors, and latencies while building features | Gemini / OpenAI / Anthropic + OTLP / [`trail`](https://github.com/windstreamai/trail) |
 | [**Push Judgment into Determinism (`@poteto`'s 7-Layer Stack)**](deterministic-codebase-hardening.md) | Use `gemini-4-neon` + `afc` to delete dead legacy code, encode illegal states in types/lints, and replace brittle mock unit tests with behavioral & safety checks | Gemini (`gemini-4-neon`) + cross-provider verifier |
 | [**Real-Time Anti-Sandbagging Monitor**](anti-sandbagging-monitor.md) | Pair your preferred builder with a live `gemini-4-neon` watchdog over `.events.jsonl` + `afc board` to catch polling/`sleep` sandbagging and redirect mid-flight | Gemini (`gemini-4-neon`) + any working model + `afc board` |
 | [**Board-Coordinated Parallel Swarms**](board-coordinated-swarm.md) | Fan out `--read-only` `gemini-4-hydrogen-low` scouts and `--worktree --allow-path` slice builders over `afc board` with live mid-flight `@mention` updates | Gemini + Anthropic / OpenAI + `afc board` |
