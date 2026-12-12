@@ -51,10 +51,11 @@ pub use afc_core::{
     RunState, RunStatus, RunStore, ScopeGuard, ScopeGuardExecutor, SecretRedactor, ShellExecutor,
     ShellExecutorConfig, StopReason, TokenBudget, TokenUsage, ToolChoicePolicy, TurnItem,
     TurnReceipt, TurnReceiptObserver, TurnRequest, TurnResponse, WorkspaceDigestGuard,
-    WorktreeDiff, WorktreeExecutor, WrapperExecutor, WrapperExecutorConfig, async_trait,
-    code_space_protocol_prompt, derive_active_claims, extract_mentions, models_match,
-    path_matches_owned_pattern, patterns_overlap, run_code_agent, split_shell_words,
-    teardown_executor, validate_agent_name, validate_allowed_patterns, validate_slice_scope,
+    WorktreeApplication, WorktreeDiff, WorktreeExecutor, WorktreeOutcome, WrapperExecutor,
+    WrapperExecutorConfig, async_trait, code_space_protocol_prompt, derive_active_claims,
+    extract_mentions, models_match, path_matches_owned_pattern, patterns_overlap, run_code_agent,
+    split_shell_words, teardown_executor, validate_agent_name, validate_allowed_patterns,
+    validate_slice_scope,
 };
 
 /// Bridges an [`afc_charter::CommandReviewer`] onto [`afc_core::AdvisoryReviewer`].
@@ -356,6 +357,9 @@ impl CodeSpaceRunner {
     }
 
     pub fn with_run_id(mut self, run_id: impl Into<String>) -> Self {
+        // An explicit ID needs a stable store across retries on this runner.
+        self.store
+            .get_or_insert_with(|| Arc::new(MemoryRunStore::new()));
         self.run_id = Some(run_id.into());
         self
     }
@@ -439,27 +443,18 @@ impl CodeSpaceRunner {
             }
         };
 
-        let run_res = run_code_agent(options, &effects).await;
-
         if let Some(wt) = worktree {
-            let allowed_opt = if self.allowed_paths.is_empty() {
-                None
-            } else {
-                Some(self.allowed_paths.as_slice())
-            };
-            let apply_res = match &run_res {
-                Ok(state) if state.status == RunStatus::Completed && !self.read_only => {
-                    wt.apply_back(&scope_id, allowed_opt).await.map(|_| ())
-                }
-                _ => Ok(()),
-            };
-            let td_res = wt.teardown().await;
-            let state = run_res?;
-            apply_res?;
-            td_res?;
-            Ok(state)
+            afc_core::agent::run_code_agent_in_worktree(
+                options,
+                &effects,
+                wt,
+                &scope_id,
+                &self.allowed_paths,
+                self.read_only,
+            )
+            .await
         } else {
-            run_res
+            run_code_agent(options, &effects).await
         }
     }
 

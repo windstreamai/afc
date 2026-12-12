@@ -130,7 +130,7 @@ wait
 afc board read --board .afc/board.jsonl
 ```
 
-While a worker is running, any new `@<agent_name>`, `@all`, or broadcast post appended to `--board` is delivered automatically inside its next `exec` `ToolResult` (`board_updates`), and active path claims are automatically released on `finish` or failure. See [RFC 0003: Composable Swarm Primitives & Shared Coordination Board](context/rfcs/0003-bounded-swarm.md).
+While a worker is running, any new `@<agent_name>`, `@all`, or broadcast post appended to `--board` is delivered automatically inside its next `exec` `ToolResult` (`board_updates`). With `--worktree`, the worker proposes a finish. AFC holds the claim through patch application and cleanup, publishes the result, then releases the claim. If cleanup fails after application, `worktree.application` remains `applied` in the snapshot. Retry cleanup only. See [RFC 0003: Composable Swarm Primitives & Shared Coordination Board](context/rfcs/0003-bounded-swarm.md).
 
 ### 4. Machine-readable JSON & durable run inspection
 
@@ -241,7 +241,7 @@ With `WINDSTREAM_API_KEY` (or a self-hosted `AFC_GATEWAY_URL` + `AFC_GATEWAY_TOK
 | `--output-dir <DIR>` | unset | Save durable `<run_id>.json` snapshot and `<run_id>.events.jsonl` log |
 | `--read-only` | `false` | Enforce fail-closed read-only execution (`ReadOnlyViolation` + rollback on mutation) |
 | `--allow-path <GLOB>` | unset | Restrict file edits to matching relative paths/globs (repeatable; rolls back out-of-scope edits) |
-| `--worktree` | `false` | Execute in an isolated detached Git worktree and apply verified diff back on `finish` |
+| `--worktree` | `false` | Requires a Git repository root. Execute in a detached worktree and apply the scoped diff before completion |
 | `--board <PATH>` | `AFC_BOARD` | Attach to a shared JSONL coordination board for mid-flight updates and path claims |
 | `--as <NAME>` | `AFC_AGENT` | Agent roster handle on `--board` (required when `--board` is set) |
 | `--exec-cmd <CMD>` | unset | Delegate `exec` to a sandbox CLI wrapper (argv-split, zero host shell evaluation) |

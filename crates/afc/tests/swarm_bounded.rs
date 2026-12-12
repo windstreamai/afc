@@ -909,3 +909,330 @@ async fn hierarchical_run_control_propagates_parent_cancel_without_cancelling_pa
     let late_child = parent.child();
     assert!(late_child.is_cancelled());
 }
+
+#[cfg(unix)]
+mod worktree_completion {
+    use super::*;
+    use afc::{AgentEvent, EventSink, JsonRunStore, RunState, WorktreeApplication};
+    use std::fs;
+    use std::path::PathBuf;
+
+    const FILE: &str = "src/alpha/mod.txt";
+    const ID: &str = "apply-test";
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Case {
+        Applied,
+        Scope,
+        Conflict,
+        Cancelled,
+        Cleanup,
+    }
+
+    struct Observer {
+        case: Case,
+        parent: PathBuf,
+        board: PathBuf,
+        store: Arc<JsonRunStore>,
+        control: RunControl,
+        terminals: AtomicUsize,
+    }
+
+    impl EventSink for Observer {
+        fn emit(&self, event: &AgentEvent) {
+            match event {
+                AgentEvent::FinishProposed { .. } => {
+                    if self.case == Case::Cancelled {
+                        self.control.cancel();
+                    }
+                }
+                AgentEvent::RunFinished {
+                    status, worktree, ..
+                } => {
+                    self.terminals.fetch_add(1, Ordering::SeqCst);
+                    // Check synchronously, before the runner returns or ownership transfers.
+                    let expected = match self.case {
+                        Case::Applied | Case::Cleanup => "alpha-v2\n",
+                        Case::Conflict => "parent edit\n",
+                        _ => "alpha-v1\n",
+                    };
+                    assert_eq!(fs::read_to_string(&self.parent).unwrap(), expected);
+                    let state: RunState =
+                        serde_json::from_slice(&fs::read(self.store.snapshot_path(ID)).unwrap())
+                            .unwrap();
+                    assert_eq!(&state.status, status);
+                    assert_eq!(&state.worktree, worktree);
+                    let log = fs::read_to_string(self.store.events_path(ID)).unwrap();
+                    let record: afc::core::RunEventRecord =
+                        serde_json::from_str(log.lines().last().unwrap()).unwrap();
+                    assert_eq!(&record.event, event);
+                }
+                _ => return,
+            }
+            let other = Command::new(env!("CARGO_BIN_EXE_afc"))
+                .args(["board", "claim", "--board"])
+                .arg(&self.board)
+                .args(["--as", "competitor", FILE])
+                .output()
+                .unwrap();
+            assert!(!other.status.success());
+            assert!(String::from_utf8_lossy(&other.stderr).contains("worker"));
+        }
+    }
+
+    async fn check(case: Case) {
+        let repo = init_temp_git_repo();
+        let temp = tempfile::tempdir().unwrap();
+        let wt_base = temp.path().join("worktrees");
+        let store = Arc::new(JsonRunStore::new(temp.path()));
+        let observer = Arc::new(Observer {
+            case,
+            parent: repo.path().join(FILE),
+            board: temp.path().join("board.jsonl"),
+            store: store.clone(),
+            control: RunControl::new(),
+            terminals: AtomicUsize::new(0),
+        });
+        let board = Arc::new(FileBoardStore::new(&observer.board));
+        if case == Case::Conflict {
+            fs::write(&observer.parent, "parent edit\n").unwrap();
+        }
+        let extra = match case {
+            Case::Scope => " && ln -s src/beta node_modules",
+            Case::Cleanup => " && git worktree lock .",
+            _ => "",
+        };
+        // The omitted file must be visible in the coordinator's evidence even on conflict.
+        let cmd = format!("printf 'alpha-v2\\n' > {FILE} && touch src/alpha/extra{extra}");
+        let model = Arc::new(ScriptedModel::new(vec![(
+            "Upgrade",
+            vec![
+                turn_exec("write", &cmd, 80, 20),
+                turn_finish("done", "Updated alpha", "Worker checks", vec![FILE], 90, 20),
+            ],
+        )]));
+        let runner = CodeSpaceRunner::new(
+            repo.path(),
+            "gemini-4-hydrogen",
+            model.clone(),
+            Arc::new(AlwaysApprove),
+        )
+        .with_store(store.clone())
+        .with_events(observer.clone())
+        .with_run_id(ID)
+        .with_worktree(true)
+        .with_worktree_base(&wt_base)
+        .with_allowed_paths(["src/alpha/**"])
+        .with_board(board.clone(), "worker")
+        .with_control(observer.control.clone());
+        let result = runner.run("Upgrade alpha").await;
+        let (status, application) = match case {
+            Case::Applied => {
+                assert_eq!(result.unwrap().status, RunStatus::Completed);
+                (RunStatus::Completed, WorktreeApplication::Applied)
+            }
+            Case::Scope => {
+                assert!(
+                    matches!(result, Err(AfcError::SliceScopeViolation { out_of_scope_paths, .. })
+                    if out_of_scope_paths == ["node_modules"])
+                );
+                (RunStatus::Failed, WorktreeApplication::ScopeRejected)
+            }
+            Case::Conflict => {
+                assert!(result.unwrap_err().to_string().contains("failed to apply"));
+                (RunStatus::Failed, WorktreeApplication::Failed)
+            }
+            Case::Cancelled => {
+                assert_eq!(result.unwrap().status, RunStatus::Cancelled);
+                (RunStatus::Cancelled, WorktreeApplication::NotAttempted)
+            }
+            Case::Cleanup => {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("Retry cleanup only")
+                );
+                (RunStatus::Failed, WorktreeApplication::Applied)
+            }
+        };
+        let state = store.load_snapshot(ID).await.unwrap();
+        assert_eq!(state.status, status);
+        assert_eq!(state.receipts.len(), 2);
+        let finish = state.finish.as_ref().unwrap();
+        assert_eq!(finish.changed_files, [FILE]);
+        assert_eq!(finish.verification, "Worker checks");
+        let outcome = state.worktree.as_ref().unwrap();
+        assert_eq!(outcome.application, application);
+        assert_eq!(outcome.cleanup_error.is_some(), case == Case::Cleanup);
+        let mut paths = vec!["src/alpha/extra", FILE];
+        if case == Case::Scope {
+            paths.insert(0, "node_modules");
+        }
+        assert_eq!(outcome.actual_paths.as_ref().unwrap(), &paths);
+        assert_eq!(
+            repo.path().join("src/alpha/extra").exists(),
+            application == WorktreeApplication::Applied
+        );
+        assert!(fs::symlink_metadata(repo.path().join("node_modules")).is_err());
+        assert_eq!(observer.terminals.load(Ordering::SeqCst), 1);
+        let events = store.load_events(ID).await.unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|r| matches!(r.event, AgentEvent::RunFinished { .. }))
+                .count(),
+            1
+        );
+        let posts = board.read_since(0, 50).await.unwrap();
+        let kind = if case == Case::Applied {
+            PostKind::Finish
+        } else {
+            PostKind::Blocker
+        };
+        assert_eq!(
+            posts.iter().map(|p| p.kind).collect::<Vec<_>>(),
+            [PostKind::Claim, kind, PostKind::Release]
+        );
+        if case == Case::Applied {
+            assert_eq!(posts[1].paths, paths);
+        } else {
+            assert!(posts[1].body.contains(&format!("{status:?}")));
+        }
+        assert!(board.active_claims().await.unwrap().is_empty());
+
+        let inspect = Command::new(env!("CARGO_BIN_EXE_afc"))
+            .arg("inspect")
+            .arg(store.snapshot_path(ID))
+            .arg("--quiet")
+            .output()
+            .unwrap();
+        let quiet = String::from_utf8(inspect.stdout).unwrap();
+        assert_eq!(quiet.lines().count(), 3);
+        if case == Case::Applied {
+            assert!(
+                inspect.status.success()
+                    && quiet.contains("Worker checks")
+                    && quiet.contains("src/alpha/extra")
+            );
+        } else {
+            assert!(quiet.contains(&format!("{status:?}")) && !quiet.contains("Worker checks"));
+        }
+
+        if case == Case::Cleanup {
+            assert!(quiet.contains("Retry cleanup only"));
+            let retry = runner.run("Upgrade alpha").await.unwrap_err();
+            assert!(retry.to_string().contains("already exists"));
+            assert_eq!(model.recorded().len(), 2);
+            assert_eq!(store.load_snapshot(ID).await.unwrap(), state);
+            assert_eq!(store.load_events(ID).await.unwrap(), events);
+            for args in [
+                &["worktree", "unlock"][..],
+                &["worktree", "remove", "--force"],
+            ] {
+                assert!(
+                    Command::new("git")
+                        .current_dir(repo.path())
+                        .args(args)
+                        .arg(&state.cwd)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+            assert_eq!(fs::read_to_string(&observer.parent).unwrap(), "alpha-v2\n");
+        }
+        assert_eq!(count_dir_entries(&wt_base), 0);
+        board
+            .claim_paths("competitor", &[FILE.into()])
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn nested_cwd_cannot_silently_skip_parent_files() {
+        let repo = init_temp_git_repo();
+        let model = Arc::new(ScriptedModel::new(vec![]));
+        let board = Arc::new(MemoryBoardStore::new());
+        let err = CodeSpaceRunner::new(
+            repo.path().join("src"),
+            "gemini-4-hydrogen",
+            model.clone(),
+            Arc::new(AlwaysApprove),
+        )
+        .with_worktree(true)
+        .with_allowed_paths(["alpha/**"])
+        .with_board(board.clone(), "worker")
+        .run("Upgrade alpha")
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("repository root"));
+        assert!(model.recorded().is_empty());
+        assert!(board.active_claims().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn committed_worker_edit_is_applied_once_against_original_base() {
+        let repo = init_temp_git_repo();
+        let model = Arc::new(ScriptedModel::new(vec![(
+            "Upgrade",
+            vec![
+                turn_exec(
+                    "edit",
+                    "echo changed > src/alpha/mod.txt && git commit -am change",
+                    10,
+                    5,
+                ),
+                turn_finish("done", "Updated alpha", "Worker checks", vec![FILE], 12, 4),
+            ],
+        )]));
+        let runner = CodeSpaceRunner::new(
+            repo.path(),
+            "gemini-4-hydrogen",
+            model.clone(),
+            Arc::new(AlwaysApprove),
+        )
+        .with_worktree(true)
+        .with_allowed_paths([FILE])
+        .with_run_id(ID);
+        let state = runner.run("Upgrade alpha").await.unwrap();
+        assert_eq!(
+            state.worktree.unwrap().application,
+            WorktreeApplication::Applied
+        );
+        assert_eq!(
+            fs::read_to_string(repo.path().join(FILE)).unwrap(),
+            "changed\n"
+        );
+        assert!(
+            runner
+                .run("Upgrade alpha")
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("already exists")
+        );
+        assert_eq!(model.recorded().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn parent_is_visible_at_completion() {
+        check(Case::Applied).await;
+    }
+    #[tokio::test]
+    async fn rejects_unreported_symlink() {
+        check(Case::Scope).await;
+    }
+    #[tokio::test]
+    async fn conflicting_parent_preserves_all_files() {
+        check(Case::Conflict).await;
+    }
+    #[tokio::test]
+    async fn cancellation_at_proposal_keeps_parent_intact() {
+        check(Case::Cancelled).await;
+    }
+    #[tokio::test]
+    async fn cleanup_failure_cannot_reapply() {
+        check(Case::Cleanup).await;
+    }
+}

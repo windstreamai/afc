@@ -33,7 +33,10 @@ Any single `CodeSpaceRunner` / `afc run` invocation can compose three independen
   - Validates relative path/glob patterns (`src/auth/**`, `crates/a/*.rs`, `README.md`), rejecting absolute paths, `..` traversal, NUL bytes, and root-wide wildcards.
   - Works in place in a warm shared workspace (both Git and non-Git directories), rolling back any out-of-scope file mutations while preserving valid in-scope edits, and failing closed with `AfcError::SliceScopeViolation`.
 - **Opt-In Detached Worktree (`--worktree` / `DetachedWorktree`):**
-  - When concurrent writers share one local Git repository and want race-free filesystem isolation, `--worktree` provisions `git worktree add --detach` (`<50ms` local spawn), validates optional `--allow-path` constraints on every step and on `finish`, applies the verified diff back onto the root workspace, and guarantees `git worktree remove --force` teardown on every exit path.
+  - `--worktree` requires a Git repository root. It provisions a detached checkout with `git worktree add --detach` and measures changes against the original commit, including edits the worker commits locally. Per-command guards remain active. The worker's `finish` produces `FinishProposed`. Its summary, verification and proposed paths remain in `RunState.finish` even if application fails.
+  - The coordinator runs the executor's final guard check, collects the Git patch and its actual paths together, and validates the whole path list against any `--allow-path` constraints. Cancellation before application skips the patch. Once application starts, the coordinator waits for Git's result. A scope rejection or patch conflict leaves the parent unchanged and fails the run.
+  - The snapshot and terminal event record `worktree.application` (`not_attempted`, `no_changes`, `applied`, `scope_rejected` or `failed`) and `worktree.actual_paths` when available. Read-only runs skip application. Git application does not rerun the worker's tests in the parent.
+  - The coordinator attempts removal on every exit. A cleanup failure fails the run and sets `worktree.cleanup_error`. If application is `applied`, the parent already changed. Retry only removal of the recorded checkout (`cwd`). Built-in stores reserve each worktree run ID before the first model call and reject reuse within the same store. Custom stores should implement atomic reservation in `RunStore::begin_worktree_run` for the same protection.
 
 ## 4. Layer 2: Shared Coordination Board (`afc_core::board` + `afc board`)
 
@@ -53,8 +56,8 @@ Concurrent agents reconcile discoveries and file ownership mid-flight through an
   - When attached via `AgentOptions::with_board(store, agent_name)`:
     1. If `--allow-path` is also set on `CodeSpaceRunner`, paths are claimed atomically on preflight before any LLM call.
     2. After each `exec` command, `run_code_agent` polls `read_since(last_seen_seq)` and attaches unread relevant peer posts (`@<agent_name>`, `@all`, or untargeted broadcasts, excluding self-authored posts) to `ToolResult.output["board_updates"]` so running workers adapt on their very next turn without restarting.
-    3. On `finish`, `run_code_agent` posts `PostKind::Finish` (`summary` + `changed_files`) and releases active path claims.
-    4. On *any* exit path (error, step limit, denial, or cancellation), active path claims for `agent_name` are automatically released so peers never deadlock on crashed workers.
+    3. The claim stays active through the worktree decision and cleanup. A successful run posts `PostKind::Finish` with the worker summary and actual Git paths when available. An unsuccessful detached run posts `PostKind::Blocker` with its status and reason.
+    4. The coordinator saves the terminal snapshot and appends one `RunFinished` before notifying event listeners. A listener observing `Completed` can immediately read the applied parent files. The coordinator then releases the claims once, including on cancellation, denial, step limit and errors. A preflight failure after acquisition also releases the claim.
 - **CLI Parity (`afc board`):**
   - `afc board post | read | claim | release | claims` lets any model inside `afc` (via `exec`) or any external coordinator harness post briefs, broadcast findings, or inspect claims.
 
