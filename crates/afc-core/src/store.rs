@@ -31,6 +31,29 @@ pub enum RunStatus {
     Cancelled,
 }
 
+/// Coordinator decision about the parent workspace, independent of worker verification.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeApplication {
+    #[default]
+    NotAttempted,
+    NoChanges,
+    Applied,
+    ScopeRejected,
+    Failed,
+}
+
+/// Git evidence for a detached run. A cleanup failure never undoes an applied patch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeOutcome {
+    pub application: WorktreeApplication,
+    /// None means no diff was obtained. An empty list means Git found no changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_paths: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_error: Option<String>,
+}
+
 /// Receipt recorded for each model turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnReceipt {
@@ -148,6 +171,8 @@ pub enum AgentEvent {
         steps: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<WorktreeOutcome>,
     },
 }
 
@@ -170,8 +195,11 @@ pub struct RunState {
     pub items: Vec<TurnItem>,
     pub receipts: Vec<TurnReceipt>,
     pub reviews: Vec<RecordedReview>,
+    /// Worker proposal, including reported paths and verification. Check status before accepting it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish: Option<FinishPayload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<WorktreeOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// Optional gateway-issued Ed25519 run settlement receipt attached when a leased run closes.
@@ -190,6 +218,12 @@ pub struct RunEventRecord {
 /// Durable persistence hook for snapshots and append-only event logs.
 #[async_trait]
 pub trait RunStore: Send + Sync {
+    /// Save the initial snapshot. Persistent stores should reserve the run ID atomically
+    /// so retrying cleanup cannot overwrite the result or reapply a patch.
+    async fn begin_worktree_run(&self, state: &RunState) -> AfcResult<()> {
+        self.save_snapshot(state).await
+    }
+
     /// Atomically persists the latest [`RunState`] snapshot.
     async fn save_snapshot(&self, state: &RunState) -> AfcResult<()>;
 
@@ -308,9 +342,8 @@ impl RunState {
     }
 }
 
-#[async_trait]
-impl RunStore for JsonRunStore {
-    async fn save_snapshot(&self, state: &RunState) -> AfcResult<()> {
+impl JsonRunStore {
+    async fn write_snapshot(&self, state: &RunState, create_only: bool) -> AfcResult<()> {
         Self::validate_run_id(&state.id)?;
         fs::create_dir_all(&self.root_dir).await?;
 
@@ -324,8 +357,37 @@ impl RunStore for JsonRunStore {
             .root_dir
             .join(format!(".{}.{}.tmp", state.id, uuid::Uuid::new_v4()));
         fs::write(&tmp, redacted.as_bytes()).await?;
-        fs::rename(&tmp, &target).await?;
+        if create_only {
+            // Publish the complete file only if the run ID has never been used.
+            let result = fs::hard_link(&tmp, &target).await;
+            let _ = fs::remove_file(&tmp).await;
+            if let Err(err) = result {
+                if err.kind() == std::io::ErrorKind::AlreadyExists {
+                    return Err(duplicate_worktree_run(&state.id));
+                }
+                return Err(err.into());
+            }
+        } else {
+            fs::rename(&tmp, &target).await?;
+        }
         Ok(())
+    }
+}
+
+fn duplicate_worktree_run(id: &str) -> AfcError {
+    AfcError::InvalidProtocol(format!(
+        "worktree run '{id}' already exists. Inspect its snapshot before retrying cleanup"
+    ))
+}
+
+#[async_trait]
+impl RunStore for JsonRunStore {
+    async fn begin_worktree_run(&self, state: &RunState) -> AfcResult<()> {
+        self.write_snapshot(state, true).await
+    }
+
+    async fn save_snapshot(&self, state: &RunState) -> AfcResult<()> {
+        self.write_snapshot(state, false).await
     }
 
     async fn append_event(&self, record: &RunEventRecord) -> AfcResult<()> {
@@ -384,6 +446,15 @@ impl MemoryRunStore {
 
 #[async_trait]
 impl RunStore for MemoryRunStore {
+    async fn begin_worktree_run(&self, state: &RunState) -> AfcResult<()> {
+        let mut snapshots = self.snapshots.lock().unwrap();
+        if snapshots.iter().any(|saved| saved.id == state.id) {
+            return Err(duplicate_worktree_run(&state.id));
+        }
+        snapshots.push(state.clone());
+        Ok(())
+    }
+
     async fn save_snapshot(&self, state: &RunState) -> AfcResult<()> {
         self.snapshots.lock().unwrap().push(state.clone());
         Ok(())
@@ -437,6 +508,7 @@ mod tests {
             receipts: Vec::new(),
             reviews: Vec::new(),
             finish: None,
+            worktree: None,
             error: None,
             run_receipt: Some(receipt),
         };
