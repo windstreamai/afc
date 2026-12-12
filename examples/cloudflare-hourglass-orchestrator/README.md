@@ -1,6 +1,6 @@
 # Cloudflare Hourglass Orchestrator
 
-First-principles autonomous coding gateway and Cloudflare Workflows orchestrator pairing **AFC** (`Always Factory Coding`) with **Hourglass** container sandboxes on Cloudflare.
+Run a single AFC turn or submit a coding job. Cloudflare Workflows coordinates the scout, builder, reviewer, and fixer. Hourglass runs commands in an isolated sandbox.
 
 ## Architecture
 
@@ -9,7 +9,7 @@ Caller (CLI / CI / Webhook)
    │  Bearer Auth + Idempotency Key (512 KiB turn / 2 MiB job envelope)
    ▼
 Cloudflare Worker (`src/worker.ts` / `src/app.ts`)
-   ├── POST /v1/turns ──► Governed AFC Turn Engine (`afc.code.turn.v1`)
+   ├── POST /v1/turns ──► Single AFC turn
    │                       ├─ 3-channel prompt separation (`charter` / `protocol` / `AGENTS.md`)
    │                       ├─ Byte-exact `CharterReceipt.sha256` & fail-closed model allowlist
    │                       ├─ Usage recorded to `JobLedgerDO` SQLite BEFORE terminal validation
@@ -36,7 +36,7 @@ Cloudflare Worker (`src/worker.ts` / `src/app.ts`)
 ## HTTP Endpoints
 
 - `GET /health` — Service and contract version health check.
-- `POST /v1/turns` — Direct `afc.code.turn.v1` governed turn gateway.
+- `POST /v1/turns` — Run one turn under the active charter. See the [request example](src/afc-loop.ts#L133).
 - `GET /v1/sessions/:session_id/usage` — Durable SQLite turn usage report for standalone `/v1/turns` sessions.
 - `POST /v1/jobs` — Submit an idempotent autonomous coding job (`202 Accepted`, or `200 OK` on replay).
 - `GET /v1/jobs/:id` — Inspect live or terminal `JobRecord`, per-stage receipts, token usage, and `receipt_sha256`.
