@@ -1440,8 +1440,8 @@ fn cli_run_read_only_allow_path_worktree_and_board_end_to_end_offline() {
     .to_string();
 
     let (wt_base, wt_reqs, wt_handle) = spawn_local_http_server(vec![
-        ("200 OK".into(), wt_step1),
-        ("200 OK".into(), wt_step2),
+        ("200 OK".into(), wt_step1.clone()),
+        ("200 OK".into(), wt_step2.clone()),
     ]);
 
     let wt_out = afc_bin()
@@ -1509,4 +1509,72 @@ fn cli_run_read_only_allow_path_worktree_and_board_end_to_end_offline() {
             .iter()
             .any(|p| p["author"] == "worker-1" && p["kind"] == "finish")
     );
+
+    // The parent is now dirty relative to HEAD. Fail closed on both a conflicting
+    // patch and a proposal with an unreported out-of-scope symlink.
+    for (extra, expected) in [
+        ("", "failed to apply worktree patch"),
+        (" && ln -s src node_modules", "slice scope violation"),
+    ] {
+        let output = tempfile::tempdir().unwrap();
+        let mut turn: serde_json::Value = serde_json::from_str(&wt_step1).unwrap();
+        turn["output"][0]["arguments"] = serde_json::json!({
+            "command": format!("echo v3 > src/alpha/lib.txt{extra}")
+        })
+        .to_string()
+        .into();
+        let (base, _, handle) = spawn_local_http_server(vec![
+            ("200 OK".into(), turn.to_string()),
+            ("200 OK".into(), wt_step2.clone()),
+        ]);
+        let failed = afc_bin()
+            .env("OPENAI_API_KEY", "synthetic-key")
+            .args(["run", "--no-keychain", "-m", "gpt-6-astra", "-C"])
+            .arg(repo.path())
+            .args([
+                "--worktree",
+                "--allow-path",
+                "src/alpha/**",
+                "--board",
+                board_str,
+                "--as",
+                "worker-1",
+                "--output-dir",
+            ])
+            .arg(output.path())
+            .args([
+                "--endpoint",
+                &format!("{base}/v1/responses"),
+                "-yq",
+                "upgrade alpha",
+            ])
+            .output()
+            .unwrap();
+        handle.join().unwrap();
+        assert!(!failed.status.success());
+        assert!(String::from_utf8_lossy(&failed.stderr).contains(expected));
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("src/alpha/lib.txt")).unwrap(),
+            "v2-from-board\n"
+        );
+        assert!(std::fs::symlink_metadata(repo.path().join("node_modules")).is_err());
+
+        let snapshot = std::fs::read_dir(output.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|e| e == "json"))
+            .unwrap();
+        let inspection = afc_bin()
+            .arg("inspect")
+            .arg(snapshot)
+            .arg("-q")
+            .output()
+            .unwrap();
+        let summary = String::from_utf8_lossy(&inspection.stdout);
+        assert!(
+            summary.contains("Failed") && summary.contains(expected),
+            "{summary}"
+        );
+        assert!(!summary.contains("checked file"));
+    }
 }

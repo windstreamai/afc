@@ -72,4 +72,5 @@ pub use redact::{
 pub use store::{
     AdvisoryReview, AdvisoryVerdict, AgentEvent, JsonRunStore, MemoryRunStore, RUN_STATE_VERSION,
     RecordedReview, RunEventRecord, RunState, RunStatus, RunStore, TurnReceipt,
+    WorktreeApplication, WorktreeOutcome,
 };

@@ -139,7 +139,7 @@ enum Commands {
         /// Restrict file modifications to matching relative paths/globs (repeatable; rolls back out-of-scope edits).
         #[arg(long = "allow-path", value_name = "GLOB", conflicts_with_all = ["read_only", "exec_endpoint"])]
         allow_paths: Vec<String>,
-        /// Execute inside an isolated detached Git worktree and apply verified changes back on `finish`.
+        /// Run from a Git repository root in a detached worktree. Apply changes before reporting completion.
         #[arg(long, conflicts_with_all = ["exec_cmd", "exec_endpoint"])]
         worktree: bool,
         /// Attach to a shared JSONL coordination board (`AFC_BOARD` fallback) for mid-flight updates and path claims.
@@ -1327,13 +1327,20 @@ async fn run_live(
         runner = runner.with_store(store.clone());
     }
 
+    let run = runner.run(task);
+    tokio::pin!(run);
     let run_result = tokio::select! {
-        res = runner.run(task) => res,
+        res = &mut run => res,
         sig = wait_for_termination_signal() => {
             control.cancel();
             // Always tear down remote execution leases BEFORE settling `/complete` so the
             // resulting Ed25519 RunReceipt seals both `line_items.model` and `line_items.execution`.
-            if let Some(exec) = &signal_teardown_exec
+            if guards_and_board.worktree {
+                // Do not drop the coordinator while it owns a claim or is applying a patch.
+                if let Err(err) = run.await {
+                    eprintln!("error: {}", redactor.redact(&err.to_string()));
+                }
+            } else if let Some(exec) = &signal_teardown_exec
                 && let Err(teardown_err) =
                     teardown_executor(exec.as_ref(), DEFAULT_TEARDOWN_TIMEOUT).await
             {
@@ -1857,16 +1864,18 @@ fn format_quiet_summary(state: &RunState, redactor: Option<&SecretRedactor>) -> 
             .trim()
             .to_string()
     };
-    if let Some(finish) = &state.finish {
-        let files = if finish.changed_files.is_empty() {
+    if state.status == RunStatus::Completed
+        && let Some(finish) = &state.finish
+    {
+        let paths = state
+            .worktree
+            .as_ref()
+            .and_then(|w| w.actual_paths.as_ref())
+            .unwrap_or(&finish.changed_files);
+        let files = if paths.is_empty() {
             "none".to_string()
         } else {
-            finish
-                .changed_files
-                .iter()
-                .map(|f| line(f))
-                .collect::<Vec<_>>()
-                .join(", ")
+            paths.iter().map(|f| line(f)).collect::<Vec<_>>().join(", ")
         };
         format!(
             "summary:  {}\nverified: {}\nfiles:    {}",
@@ -2297,12 +2306,30 @@ fn print_run_summary(
     }
 
     if let Some(finish) = &state.finish {
-        println!("Finish");
+        println!(
+            "{}",
+            if state.worktree.is_some() {
+                "Worker proposal"
+            } else {
+                "Finish"
+            }
+        );
         println!("  summary:          {}", scrub(&finish.summary));
         println!("  verification:     {}", scrub(&finish.verification));
         if !finish.changed_files.is_empty() {
             let files: Vec<String> = finish.changed_files.iter().map(|f| scrub(f)).collect();
             println!("  changed_files:    {}", files.join(", "));
+        }
+    }
+
+    if let Some(outcome) = &state.worktree {
+        println!("Worktree");
+        println!("  application:      {:?}", outcome.application);
+        if let Some(paths) = &outcome.actual_paths {
+            println!("  actual_paths:     {}", scrub(&paths.join(", ")));
+        }
+        if let Some(err) = &outcome.cleanup_error {
+            println!("  cleanup failed:   {}", scrub(err));
         }
     }
 
@@ -3005,6 +3032,7 @@ mod tests {
                 changed_files: vec![format!("src/{secret}.rs")],
             }),
             error: None,
+            worktree: None,
             run_receipt: None,
         };
 

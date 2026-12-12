@@ -23,6 +23,7 @@ use crate::board::{
 };
 use crate::error::{AfcError, AfcResult};
 use crate::exec::Observation;
+use crate::guards::DetachedWorktree;
 use crate::ir::{
     CharterReceiptRef, CodeToolCall, PromptChannels, ReasoningEffort, Role, ToolChoicePolicy,
     TurnItem, TurnRequest, TurnResponse,
@@ -30,7 +31,7 @@ use crate::ir::{
 use crate::protocol::{models_match, parse_turn_output, validate_channels, validate_history};
 use crate::store::{
     AdvisoryReview, AgentEvent, RUN_STATE_VERSION, RecordedReview, RunEventRecord, RunState,
-    RunStatus, RunStore, TurnReceipt,
+    RunStatus, RunStore, TurnReceipt, WorktreeApplication, WorktreeOutcome,
 };
 
 /// Cooperative cancellation and pause control shared between caller and [`run_code_agent`].
@@ -345,7 +346,7 @@ pub struct BoardAttachment {
     pub agent_name: String,
     /// When `true` (default), unread relevant board updates are injected into each `exec`
     /// [`TurnItem::ToolResult`] (`output["board_updates"]`), a [`PostKind::Finish`] summary is
-    /// posted on `finish`, and active path claims for `agent_name` are released on every exit path.
+    /// posted after successful finalization, and claims are released on every exit path.
     pub auto_reconcile: bool,
 }
 
@@ -533,31 +534,215 @@ pub struct AgentEffects {
 /// - Treats `AdvisoryReviewer` strictly as advisory — `ApprovalGate` always owns execution authority.
 /// - Invokes [`CommandExecutor::teardown`] under a bounded timeout on every exit path.
 pub async fn run_code_agent(options: AgentOptions, effects: &AgentEffects) -> AfcResult<RunState> {
-    let teardown_timeout = options.teardown_timeout;
-    let board_cleanup = options.board.clone();
-    let result = run_code_agent_inner(options, effects).await;
-    if let Some(board) = &board_cleanup
-        && board.auto_reconcile
-        && validate_agent_name(&board.agent_name).is_ok()
-    {
-        let _ = board.store.release_claims(&board.agent_name, &[]).await;
-    }
-    let teardown_result = teardown_executor(effects.executor.as_ref(), teardown_timeout).await;
-    match (result, teardown_result) {
-        (Ok(state), Ok(())) => Ok(state),
-        (Ok(state), Err(teardown_err)) => Err(AfcError::Execution(format!(
-            "run finished with status {:?}, but executor teardown failed: {teardown_err}",
-            state.status
-        ))),
-        (Err(primary_err), _) => Err(primary_err),
+    run_with_workspace(options, effects, None).await
+}
+
+/// Run with a detached workspace owned by the coordinator. The supplied executor
+/// must run inside this worktree and leave its removal to this function.
+pub async fn run_code_agent_in_worktree(
+    options: AgentOptions,
+    effects: &AgentEffects,
+    worktree: DetachedWorktree,
+    scope_id: &str,
+    allowed_paths: &[String],
+    read_only: bool,
+) -> AfcResult<RunState> {
+    let workspace = WorktreeRun {
+        worktree,
+        scope_id,
+        allowed_paths,
+        read_only,
+    };
+    run_with_workspace(options, effects, Some(workspace)).await
+}
+
+struct WorktreeRun<'a> {
+    worktree: DetachedWorktree,
+    scope_id: &'a str,
+    allowed_paths: &'a [String],
+    read_only: bool,
+}
+
+impl WorktreeRun<'_> {
+    async fn apply(&self, outcome: &mut WorktreeOutcome, control: &RunControl) -> AfcResult<()> {
+        let diff = self.worktree.collect_diff().await.inspect_err(|_| {
+            outcome.application = WorktreeApplication::Failed;
+        })?;
+        // Respect cancellation up to the commit point. Once Git starts, await its decision.
+        if let Err(err) = control.checkpoint().await {
+            outcome.actual_paths = Some(diff.touched_paths);
+            return Err(err);
+        }
+        let allowed = (!self.allowed_paths.is_empty()).then_some(self.allowed_paths);
+        let result = self
+            .worktree
+            .apply_diff(self.scope_id, allowed, &diff)
+            .await;
+        outcome.application = match &result {
+            Ok(()) if diff.touched_paths.is_empty() => WorktreeApplication::NoChanges,
+            Ok(()) => WorktreeApplication::Applied,
+            Err(AfcError::SliceScopeViolation { .. }) => WorktreeApplication::ScopeRejected,
+            Err(_) => WorktreeApplication::Failed,
+        };
+        outcome.actual_paths = Some(diff.touched_paths);
+        result
     }
 }
 
-async fn run_code_agent_inner(
+async fn run_with_workspace(
     options: AgentOptions,
     effects: &AgentEffects,
+    workspace: Option<WorktreeRun<'_>>,
 ) -> AfcResult<RunState> {
-    let run_started = Instant::now();
+    let board = options
+        .board
+        .as_ref()
+        .filter(|b| b.auto_reconcile && validate_agent_name(&b.agent_name).is_ok());
+    let result = run_and_publish(&options, effects, workspace.as_ref(), board).await;
+    // Single release point, including errors and cancellation. Do not release on proposal.
+    if let Some(board) = board {
+        let release = board.store.release_claims(&board.agent_name, &[]).await;
+        if result.is_ok() {
+            release?;
+        }
+    }
+    result
+}
+
+async fn run_and_publish(
+    options: &AgentOptions,
+    effects: &AgentEffects,
+    workspace: Option<&WorktreeRun<'_>>,
+    board: Option<&BoardAttachment>,
+) -> AfcResult<RunState> {
+    let mut state = match start_run(options, effects, workspace.is_some()).await {
+        Ok(state) => state,
+        Err(err) => {
+            // No run was started. In particular, never overwrite an existing run ID.
+            let _ = teardown_executor(effects.executor.as_ref(), options.teardown_timeout).await;
+            if let Some(ws) = workspace {
+                let _ = ws.worktree.teardown().await;
+            }
+            return Err(err);
+        }
+    };
+    let control = options.control.clone().unwrap_or_default();
+    let mut event_seq = 0;
+    let steps = run_steps(options, effects, &control, &mut state, &mut event_seq).await;
+    // Scope/read-only executors perform their final rollback check on teardown.
+    let teardown = teardown_executor(effects.executor.as_ref(), options.teardown_timeout)
+        .await
+        .map_err(|err| AfcError::Execution(format!("executor teardown failed: {err}")));
+    let mut result = steps.and(teardown);
+    if result.is_ok() && state.finish.is_some() {
+        result = match (workspace, &mut state.worktree) {
+            (Some(ws), Some(outcome)) if !ws.read_only => ws.apply(outcome, &control).await,
+            _ => control.checkpoint().await,
+        };
+        match result {
+            Ok(()) => state.status = RunStatus::Completed,
+            Err(AfcError::Cancelled(msg)) => {
+                state.status = RunStatus::Cancelled;
+                state.error = Some(msg);
+                result = Ok(());
+            }
+            Err(_) => {}
+        }
+    }
+    if let (Some(ws), Some(outcome)) = (workspace, &mut state.worktree)
+        && let Err(err) = ws.worktree.teardown().await
+    {
+        outcome.cleanup_error = Some(err.to_string());
+        let message = if outcome.application == WorktreeApplication::Applied {
+            "parent patch applied. Retry cleanup only"
+        } else {
+            "worktree cleanup failed"
+        };
+        result = result.and(Err(AfcError::Execution(format!("{message}: {err}"))));
+    }
+
+    if let Err(err) = &result {
+        if state.status != RunStatus::Cancelled {
+            state.status = RunStatus::Failed;
+        }
+        state.error = Some(err.to_string());
+    }
+    if let Some(board) = board {
+        let posted = post_outcome(&state, board).await;
+        if result.is_ok()
+            && let Err(err) = posted
+        {
+            state.status = RunStatus::Failed;
+            state.error = Some(err.to_string());
+            result = Err(err);
+        }
+    }
+    let published = publish_terminal(&state, effects, &mut event_seq).await;
+    result.and(published).map(|()| state)
+}
+
+async fn publish_terminal(
+    state: &RunState,
+    effects: &AgentEffects,
+    event_seq: &mut u64,
+) -> AfcResult<()> {
+    effects.store.save_snapshot(state).await?;
+    emit_and_log(
+        effects,
+        &state.id,
+        event_seq,
+        AgentEvent::RunFinished {
+            run_id: state.id.clone(),
+            status: state.status,
+            steps: state.steps,
+            error: state.error.clone(),
+            worktree: state.worktree.clone(),
+        },
+    )
+    .await
+}
+
+async fn post_outcome(state: &RunState, board: &BoardAttachment) -> AfcResult<()> {
+    let actual = state
+        .worktree
+        .as_ref()
+        .and_then(|w| w.actual_paths.as_ref());
+    let (kind, body, paths) = match (&state.finish, state.status) {
+        (Some(finish), RunStatus::Completed) => (
+            PostKind::Finish,
+            finish.summary.clone(),
+            actual.unwrap_or(&finish.changed_files).clone(),
+        ),
+        _ if state.worktree.is_some() => (
+            PostKind::Blocker,
+            format!(
+                "Run {} {:?}: {}",
+                state.id,
+                state.status,
+                state.error.as_deref().unwrap_or("no patch applied")
+            ),
+            actual.cloned().unwrap_or_default(),
+        ),
+        _ => return Ok(()),
+    };
+    board
+        .store
+        .post(NewBoardPost {
+            author: board.agent_name.clone(),
+            kind,
+            mentions: Vec::new(),
+            paths,
+            body,
+        })
+        .await?;
+    Ok(())
+}
+
+async fn start_run(
+    options: &AgentOptions,
+    effects: &AgentEffects,
+    detached: bool,
+) -> AfcResult<RunState> {
     if options.max_steps == 0 {
         return Err(AfcError::InvalidProtocol(
             "max_steps must be at least 1".to_string(),
@@ -584,15 +769,14 @@ async fn run_code_agent_inner(
     }];
     validate_history(&initial_items)?;
 
-    let control = options.control.clone().unwrap_or_default();
     let run_id = options
         .run_id
         .clone()
         .unwrap_or_else(|| Uuid::new_v4().to_string());
 
-    let mut state = RunState {
+    let state = RunState {
         version: RUN_STATE_VERSION,
-        id: run_id.clone(),
+        id: run_id,
         cwd: options.cwd.clone(),
         model: options.model.clone(),
         reasoning_effort: options.reasoning_effort,
@@ -604,17 +788,31 @@ async fn run_code_agent_inner(
         receipts: Vec::new(),
         reviews: Vec::new(),
         finish: None,
+        worktree: detached.then(WorktreeOutcome::default),
         error: None,
         run_receipt: None,
     };
 
-    let mut event_seq: u64 = 0;
+    if detached {
+        effects.store.begin_worktree_run(&state).await?;
+    } else {
+        effects.store.save_snapshot(&state).await?;
+    }
+    Ok(state)
+}
 
-    effects.store.save_snapshot(&state).await?;
+async fn run_steps(
+    options: &AgentOptions,
+    effects: &AgentEffects,
+    control: &RunControl,
+    state: &mut RunState,
+    event_seq: &mut u64,
+) -> AfcResult<()> {
+    let run_started = Instant::now();
     emit_and_log(
         effects,
         &state.id,
-        &mut event_seq,
+        event_seq,
         AgentEvent::RunStarted {
             run_id: state.id.clone(),
             model: state.model.clone(),
@@ -660,14 +858,14 @@ async fn run_code_agent_inner(
                 max_bytes: 0,
                 message: "request exceeds model client envelope budget".to_string(),
             };
-            return fail_and_persist(&mut state, effects, &mut event_seq, err).await;
+            return Err(err);
         }
 
         state.steps += 1;
         emit_and_log(
             effects,
             &state.id,
-            &mut event_seq,
+            event_seq,
             AgentEvent::QueryStarted { step: state.steps },
         )
         .await?;
@@ -675,7 +873,7 @@ async fn run_code_agent_inner(
         let (response, rejection) = match query_with_keep_alive_and_cancel(
             effects,
             &request,
-            &control,
+            control,
             options.keep_alive_interval,
         )
         .await
@@ -688,7 +886,7 @@ async fn run_code_agent_inner(
                 break;
             }
             Err(err) => {
-                return fail_and_persist(&mut state, effects, &mut event_seq, err).await;
+                return Err(err);
             }
         };
 
@@ -708,7 +906,7 @@ async fn run_code_agent_inner(
         if let Some(observer) = &options.receipt_observer
             && let Err(err) = observer.on_receipt(&receipt)
         {
-            return fail_and_persist(&mut state, effects, &mut event_seq, err).await;
+            return Err(err);
         }
 
         if let Some(err) = rejection {
@@ -721,7 +919,7 @@ async fn run_code_agent_inner(
                 requested: options.model.clone(),
                 returned: response.model,
             };
-            return fail_and_persist(&mut state, effects, &mut event_seq, err).await;
+            return Err(err);
         }
 
         // Fail-closed stop reason check.
@@ -730,7 +928,7 @@ async fn run_code_agent_inner(
                 stop_reason: response.stop_reason,
                 message: "model turn did not reach completed status".to_string(),
             };
-            return fail_and_persist(&mut state, effects, &mut event_seq, err).await;
+            return Err(err);
         }
 
         if let Err(AfcError::Cancelled(msg)) = control.checkpoint().await {
@@ -779,7 +977,7 @@ async fn run_code_agent_inner(
                         emit_and_log(
                             effects,
                             &state.id,
-                            &mut event_seq,
+                            event_seq,
                             AgentEvent::TurnReceived {
                                 step: state.steps,
                                 model: response.model,
@@ -788,11 +986,11 @@ async fn run_code_agent_inner(
                             },
                         )
                         .await?;
-                        effects.store.save_snapshot(&state).await?;
+                        effects.store.save_snapshot(state).await?;
                         continue;
                     }
                 }
-                return fail_and_persist(&mut state, effects, &mut event_seq, err).await;
+                return Err(err);
             }
         };
 
@@ -802,7 +1000,7 @@ async fn run_code_agent_inner(
                 "final step requires finish tool (ToolChoicePolicy::FinishOnly); exec is disallowed"
                     .to_string(),
             );
-            return fail_and_persist(&mut state, effects, &mut event_seq, err).await;
+            return Err(err);
         }
 
         // Reject any call_id already seen in prior history.
@@ -820,7 +1018,7 @@ async fn run_code_agent_inner(
                     "reused tool call_id '{}' from earlier turn",
                     call.call_id
                 ));
-                return fail_and_persist(&mut state, effects, &mut event_seq, err).await;
+                return Err(err);
             }
         }
 
@@ -829,7 +1027,7 @@ async fn run_code_agent_inner(
         emit_and_log(
             effects,
             &state.id,
-            &mut event_seq,
+            event_seq,
             AgentEvent::TurnReceived {
                 step: state.steps,
                 model: response.model,
@@ -838,7 +1036,7 @@ async fn run_code_agent_inner(
             },
         )
         .await?;
-        effects.store.save_snapshot(&state).await?;
+        effects.store.save_snapshot(state).await?;
 
         let mut pending_call_ids: Vec<String> =
             parsed.calls.iter().map(|c| c.call_id.clone()).collect();
@@ -847,29 +1045,10 @@ async fn run_code_agent_inner(
         for call in parsed.calls {
             match call.tool {
                 CodeToolCall::Finish(payload) => {
-                    if let Some(board) = &options.board
-                        && board.auto_reconcile
-                    {
-                        if let Err(err) = board
-                            .store
-                            .post(NewBoardPost {
-                                author: board.agent_name.clone(),
-                                kind: PostKind::Finish,
-                                mentions: Vec::new(),
-                                paths: payload.changed_files.clone(),
-                                body: payload.summary.clone(),
-                            })
-                            .await
-                        {
-                            step_error = Some(err);
-                            break;
-                        }
-                        let _ = board.store.release_claims(&board.agent_name, &[]).await;
-                    }
                     emit_and_log(
                         effects,
                         &state.id,
-                        &mut event_seq,
+                        event_seq,
                         AgentEvent::FinishProposed {
                             step: state.steps,
                             call_id: call.call_id.clone(),
@@ -880,16 +1059,15 @@ async fn run_code_agent_inner(
                     state.items.push(TurnItem::ToolResult {
                         call_id: call.call_id.clone(),
                         output: json!({
-                            "status": "completed",
+                            "status": if state.worktree.is_some() { "proposed" } else { "completed" },
                             "summary": payload.summary,
                             "verification": payload.verification,
                             "changed_files": payload.changed_files,
                         }),
                     });
-                    pending_call_ids.retain(|id| id != &call.call_id);
+                    // Protocol validation guarantees this is the only call on the turn.
                     state.finish = Some(payload);
-                    state.status = RunStatus::Completed;
-                    break;
+                    return Ok(());
                 }
                 CodeToolCall::Exec {
                     command,
@@ -904,7 +1082,7 @@ async fn run_code_agent_inner(
                     emit_and_log(
                         effects,
                         &state.id,
-                        &mut event_seq,
+                        event_seq,
                         AgentEvent::CommandProposed {
                             step: state.steps,
                             call_id: call.call_id.clone(),
@@ -927,7 +1105,7 @@ async fn run_code_agent_inner(
                                 emit_and_log(
                                     effects,
                                     &state.id,
-                                    &mut event_seq,
+                                    event_seq,
                                     AgentEvent::CommandReviewed {
                                         step: state.steps,
                                         call_id: call.call_id.clone(),
@@ -936,7 +1114,7 @@ async fn run_code_agent_inner(
                                     },
                                 )
                                 .await?;
-                                effects.store.save_snapshot(&state).await?;
+                                effects.store.save_snapshot(state).await?;
                                 Some(rev)
                             }
                             Err(AfcError::Cancelled(msg)) => {
@@ -980,7 +1158,7 @@ async fn run_code_agent_inner(
                     emit_and_log(
                         effects,
                         &state.id,
-                        &mut event_seq,
+                        event_seq,
                         AgentEvent::ApprovalDecision {
                             step: state.steps,
                             call_id: call.call_id.clone(),
@@ -1086,7 +1264,7 @@ async fn run_code_agent_inner(
                     emit_and_log(
                         effects,
                         &state.id,
-                        &mut event_seq,
+                        event_seq,
                         AgentEvent::CommandObserved {
                             step: state.steps,
                             call_id: call.call_id.clone(),
@@ -1094,7 +1272,7 @@ async fn run_code_agent_inner(
                         },
                     )
                     .await?;
-                    effects.store.save_snapshot(&state).await?;
+                    effects.store.save_snapshot(state).await?;
                 }
             }
         }
@@ -1127,7 +1305,7 @@ async fn run_code_agent_inner(
         }
 
         if let Some(err) = step_error {
-            return fail_and_persist(&mut state, effects, &mut event_seq, err).await;
+            return Err(err);
         }
 
         if state.status != RunStatus::Running {
@@ -1139,45 +1317,7 @@ async fn run_code_agent_inner(
         state.status = RunStatus::LimitReached;
     }
 
-    effects.store.save_snapshot(&state).await?;
-    emit_and_log(
-        effects,
-        &state.id,
-        &mut event_seq,
-        AgentEvent::RunFinished {
-            run_id: state.id.clone(),
-            status: state.status,
-            steps: state.steps,
-            error: state.error.clone(),
-        },
-    )
-    .await?;
-
-    Ok(state)
-}
-
-async fn fail_and_persist(
-    state: &mut RunState,
-    effects: &AgentEffects,
-    event_seq: &mut u64,
-    err: AfcError,
-) -> AfcResult<RunState> {
-    state.status = RunStatus::Failed;
-    state.error = Some(err.to_string());
-    let _ = effects.store.save_snapshot(state).await;
-    let _ = emit_and_log(
-        effects,
-        &state.id,
-        event_seq,
-        AgentEvent::RunFinished {
-            run_id: state.id.clone(),
-            status: state.status,
-            steps: state.steps,
-            error: state.error.clone(),
-        },
-    )
-    .await;
-    Err(err)
+    Ok(())
 }
 
 async fn query_with_keep_alive_and_cancel(
@@ -1226,16 +1366,15 @@ async fn emit_and_log(
     event_seq: &mut u64,
     event: AgentEvent,
 ) -> AfcResult<()> {
-    if let Some(sink) = &effects.events {
-        sink.emit(&event);
-    }
     *event_seq += 1;
-    effects
-        .store
-        .append_event(&RunEventRecord {
-            seq: *event_seq,
-            run_id: run_id.to_string(),
-            event,
-        })
-        .await
+    let record = RunEventRecord {
+        seq: *event_seq,
+        run_id: run_id.to_string(),
+        event,
+    };
+    effects.store.append_event(&record).await?;
+    if let Some(sink) = &effects.events {
+        sink.emit(&record.event);
+    }
+    Ok(())
 }

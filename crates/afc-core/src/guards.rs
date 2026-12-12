@@ -760,6 +760,7 @@ pub struct WorktreeDiff {
 pub struct DetachedWorktree {
     repo_root: PathBuf,
     worktree_dir: PathBuf,
+    base_commit: String,
     cleaned_up: AtomicBool,
 }
 
@@ -771,6 +772,32 @@ impl DetachedWorktree {
         worktree_base: Option<PathBuf>,
     ) -> AfcResult<Self> {
         let repo_root = repo_root.into();
+        // From a subdirectory Git can silently skip patches outside its prefix and
+        // still return success. Never expand the caller's workspace to the repo root.
+        let revision = Command::new("git")
+            .current_dir(&repo_root)
+            .args(["rev-parse", "--show-prefix", "--verify", "HEAD"])
+            .output()
+            .await?;
+        if !revision.status.success() {
+            return Err(AfcError::Execution(format!(
+                "cannot resolve worktree base: {}",
+                String::from_utf8_lossy(&revision.stderr).trim()
+            )));
+        }
+        let revision = String::from_utf8_lossy(&revision.stdout);
+        let mut lines = revision.lines();
+        if lines.next() != Some("") {
+            return Err(AfcError::InvalidProtocol(
+                "--worktree requires the Git repository root as the working directory".into(),
+            ));
+        }
+        let base_commit = lines
+            .next()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AfcError::Execution("missing worktree base commit".into()))?
+            .to_owned();
+
         let base =
             worktree_base.unwrap_or_else(|| std::env::temp_dir().join("afc-detached-worktrees"));
         std::fs::create_dir_all(&base)?;
@@ -791,7 +818,7 @@ impl DetachedWorktree {
             .current_dir(&repo_root)
             .args(["worktree", "add", "--detach"])
             .arg(&worktree_dir)
-            .arg("HEAD")
+            .arg(&base_commit)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .output()
@@ -808,6 +835,7 @@ impl DetachedWorktree {
         Ok(Self {
             repo_root,
             worktree_dir,
+            base_commit,
             cleaned_up: AtomicBool::new(false),
         })
     }
@@ -820,7 +848,7 @@ impl DetachedWorktree {
         &self.worktree_dir
     }
 
-    /// Collects all tracked and untracked changes in the worktree relative to `HEAD`.
+    /// Compare with the original checkout, even if the worker advanced its detached HEAD.
     pub async fn collect_diff(&self) -> AfcResult<WorktreeDiff> {
         let add_out = Command::new("git")
             .current_dir(&self.worktree_dir)
@@ -836,45 +864,58 @@ impl DetachedWorktree {
             )));
         }
 
-        let names_out = Command::new("git")
+        // Obtain the path list and patch in one invocation. Disable rename detection so
+        // both sides of a move must be in scope. NUL delimiters preserve literal filenames.
+        let out = Command::new("git")
             .current_dir(&self.worktree_dir)
-            .args(["diff", "--name-only", "HEAD"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .args([
+                "diff",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-color",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "--no-textconv",
+                "--numstat",
+                "-z",
+                "--binary",
+                "-p",
+                &self.base_commit,
+                "--",
+            ])
             .output()
             .await?;
-        if !names_out.status.success() {
+        if !out.status.success() {
             return Err(AfcError::Execution(format!(
-                "git diff --name-only failed in worktree: {}",
-                String::from_utf8_lossy(&names_out.stderr).trim()
+                "git diff failed in worktree: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
             )));
         }
-        let mut touched_paths: Vec<String> = String::from_utf8_lossy(&names_out.stdout)
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(|l| l.replace('\\', "/"))
-            .collect();
+        let output = String::from_utf8(out.stdout)
+            .map_err(|_| AfcError::Execution("worktree diff contains invalid UTF-8".into()))?;
+        if output.is_empty() {
+            return Ok(WorktreeDiff {
+                touched_paths: Vec::new(),
+                diff_patch: output,
+            });
+        }
+        let (stats, patch) = output
+            .split_once("\0\0")
+            .ok_or_else(|| AfcError::Execution("missing worktree diff path separator".into()))?;
+        let mut touched_paths = Vec::new();
+        for stat in stats.split('\0') {
+            let path = stat
+                .splitn(3, '\t')
+                .nth(2)
+                .filter(|p| !p.is_empty())
+                .ok_or_else(|| AfcError::Execution("invalid worktree diff path record".into()))?;
+            touched_paths.push(path.to_owned());
+        }
         touched_paths.sort();
         touched_paths.dedup();
-
-        let patch_out = Command::new("git")
-            .current_dir(&self.worktree_dir)
-            .args(["diff", "--binary", "HEAD"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .await?;
-        if !patch_out.status.success() {
-            return Err(AfcError::Execution(format!(
-                "git diff --binary failed in worktree: {}",
-                String::from_utf8_lossy(&patch_out.stderr).trim()
-            )));
-        }
-
         Ok(WorktreeDiff {
             touched_paths,
-            diff_patch: String::from_utf8_lossy(&patch_out.stdout).into_owned(),
+            diff_patch: patch.to_owned(),
         })
     }
 
@@ -886,11 +927,21 @@ impl DetachedWorktree {
         allowed_paths: Option<&[String]>,
     ) -> AfcResult<WorktreeDiff> {
         let diff = self.collect_diff().await?;
+        self.apply_diff(scope_id, allowed_paths, &diff).await?;
+        Ok(diff)
+    }
+
+    pub(crate) async fn apply_diff(
+        &self,
+        scope_id: &str,
+        allowed_paths: Option<&[String]>,
+        diff: &WorktreeDiff,
+    ) -> AfcResult<()> {
         if let Some(allowed) = allowed_paths {
             validate_slice_scope(scope_id, allowed, &diff.touched_paths)?;
         }
         if diff.diff_patch.trim().is_empty() {
-            return Ok(diff);
+            return Ok(());
         }
 
         let mut child = Command::new("git")
@@ -914,33 +965,28 @@ impl DetachedWorktree {
                 String::from_utf8_lossy(&out.stderr).trim()
             )));
         }
-        Ok(diff)
+        Ok(())
     }
 
-    /// Idempotently removes the detached worktree and prunes Git worktree metadata.
+    /// Remove only this worktree. Leave a failed removal recoverable for cleanup-only retry.
     pub async fn teardown(&self) -> AfcResult<()> {
-        self.cleaned_up.store(true, Ordering::SeqCst);
-        if !self.worktree_dir.exists() {
+        if self.cleaned_up.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let _ = Command::new("git")
+        let out = Command::new("git")
             .current_dir(&self.repo_root)
             .args(["worktree", "remove", "--force"])
             .arg(&self.worktree_dir)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
-        if self.worktree_dir.exists() {
-            let _ = std::fs::remove_dir_all(&self.worktree_dir);
+            .output()
+            .await?;
+        if !out.status.success() {
+            return Err(AfcError::Execution(format!(
+                "git worktree remove failed for {}: {}",
+                self.worktree_dir.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
         }
-        let _ = Command::new("git")
-            .current_dir(&self.repo_root)
-            .args(["worktree", "prune"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
+        self.cleaned_up.store(true, Ordering::SeqCst);
         Ok(())
     }
 }
