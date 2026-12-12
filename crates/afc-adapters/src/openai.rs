@@ -9,11 +9,10 @@ use std::time::Duration;
 
 use afc_core::{
     AfcError, AfcResult, AssistantPhase, CodeToolCall, EXEC_TOOL_NAME, FINISH_TOOL_NAME,
-    FinishPayload, ModelClient, ReasoningEffort, Role, StopReason, TokenUsage, ToolChoicePolicy,
-    TurnItem, TurnRequest, TurnResponse, async_trait, exec_tool_json_schema,
-    finish_tool_json_schema, parse_turn_output, validate_turn_request,
+    ModelClient, ReasoningEffort, Role, StopReason, TokenUsage, ToolChoicePolicy, TurnItem,
+    TurnRequest, TurnResponse, async_trait, exec_tool_json_schema, finish_tool_json_schema,
+    parse_turn_output, validate_turn_request,
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::transport::{
@@ -110,6 +109,18 @@ impl OpenAiConfig {
     }
 }
 
+pub(crate) struct ResponsesDialect {
+    pub provider: &'static str,
+    pub label: &'static str,
+    pub encrypted_reasoning: bool,
+}
+
+const OPENAI: ResponsesDialect = ResponsesDialect {
+    provider: OPENAI_PROVIDER_ID,
+    label: "OpenAI",
+    encrypted_reasoning: true,
+};
+
 /// Translates a provider-neutral [`TurnRequest`] into an OpenAI Responses API JSON body.
 ///
 /// Channel preservation:
@@ -122,6 +133,14 @@ pub fn encode_responses_request(
     request: &TurnRequest,
     options: &OpenAiWireOptions,
 ) -> AfcResult<Value> {
+    encode_with_dialect(request, options, &OPENAI)
+}
+
+pub(crate) fn encode_with_dialect(
+    request: &TurnRequest,
+    options: &OpenAiWireOptions,
+    dialect: &ResponsesDialect,
+) -> AfcResult<Value> {
     validate_turn_request(request)?;
 
     if let Some(effort) = request.reasoning_effort
@@ -129,8 +148,11 @@ pub fn encode_responses_request(
     {
         return Err(AfcError::UnsupportedReasoningEffort {
             effort,
-            adapter: OPENAI_PROVIDER_ID.to_string(),
-            reason: "configured OpenAI adapter does not support this reasoning effort".to_string(),
+            adapter: dialect.provider.into(),
+            reason: format!(
+                "configured {} adapter does not support this reasoning effort",
+                dialect.label
+            ),
         });
     }
 
@@ -167,6 +189,9 @@ pub fn encode_responses_request(
     }
 
     for item in &request.items {
+        if !dialect.encrypted_reasoning && matches!(item, TurnItem::OpaqueReasoning { .. }) {
+            continue;
+        }
         if let Some(encoded) = encode_turn_item(item)? {
             input_items.push(encoded);
         }
@@ -190,8 +215,10 @@ pub fn encode_responses_request(
         "tools": [exec_tool_json_schema(), finish_tool_json_schema()],
         "tool_choice": tool_choice,
         "parallel_tool_calls": false,
-        "include": ["reasoning.encrypted_content"],
     });
+    if dialect.encrypted_reasoning {
+        body["include"] = json!(["reasoning.encrypted_content"]);
+    }
 
     if let Some(effort) = request.reasoning_effort {
         body["reasoning"] = json!({ "effort": effort.as_str() });
@@ -303,23 +330,6 @@ fn encode_turn_item(item: &TurnItem) -> AfcResult<Option<Value>> {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExecWireArgs {
-    command: String,
-    #[serde(default)]
-    timeout_secs: Option<u64>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FinishWireArgs {
-    summary: String,
-    verification: String,
-    #[serde(default)]
-    changed_files: Vec<String>,
-}
-
 /// Fail-closed decoder from an OpenAI Responses API JSON body into a canonical [`TurnResponse`].
 ///
 /// Rejects:
@@ -329,21 +339,16 @@ struct FinishWireArgs {
 /// - unknown item types, unknown tool names, or strict JSON argument violations,
 /// - text-only turns or `finish` combined with any other tool call.
 pub fn decode_responses_response(raw: &Value, expected_model: &str) -> AfcResult<TurnResponse> {
-    let returned_model =
-        raw.get("model")
-            .and_then(Value::as_str)
-            .ok_or_else(|| AfcError::ModelMismatch {
-                requested: expected_model.to_string(),
-                returned: "<missing>".to_string(),
-            })?;
+    decode_with_dialect(raw, expected_model, &OPENAI)
+}
 
-    if returned_model != expected_model {
-        return Err(AfcError::ModelMismatch {
-            requested: expected_model.to_string(),
-            returned: returned_model.to_string(),
-        });
-    }
-
+pub(crate) fn decode_with_dialect(
+    raw: &Value,
+    expected_model: &str,
+    dialect: &ResponsesDialect,
+) -> AfcResult<TurnResponse> {
+    let label = dialect.label;
+    let returned_model = crate::wire::confirmed_model(raw, expected_model)?;
     let status = raw
         .get("status")
         .and_then(Value::as_str)
@@ -362,24 +367,26 @@ pub fn decode_responses_response(raw: &Value, expected_model: &str) -> AfcResult
         };
         return Err(AfcError::IncompleteResponse {
             stop_reason,
-            message: format!("OpenAI Responses status was '{status}', expected 'completed'"),
+            message: format!("{label} Responses status was '{status}', expected 'completed'"),
         });
     }
 
     let output_array = raw.get("output").and_then(Value::as_array).ok_or_else(|| {
-        AfcError::InvalidProtocol("OpenAI Responses payload is missing 'output' array".into())
+        AfcError::InvalidProtocol(format!(
+            "{label} Responses payload is missing 'output' array"
+        ))
     })?;
 
     if output_array.is_empty() {
-        return Err(AfcError::InvalidProtocol(
-            "OpenAI Responses payload returned an empty 'output' array".into(),
-        ));
+        return Err(AfcError::InvalidProtocol(format!(
+            "{label} Responses payload returned an empty 'output' array"
+        )));
     }
 
     let mut items = Vec::with_capacity(output_array.len());
     for entry in output_array {
         let item_type = entry.get("type").and_then(Value::as_str).ok_or_else(|| {
-            AfcError::InvalidProtocol("OpenAI output item missing string 'type'".into())
+            AfcError::InvalidProtocol(format!("{label} output item missing string 'type'"))
         })?;
 
         match item_type {
@@ -398,7 +405,7 @@ pub fn decode_responses_response(raw: &Value, expected_model: &str) -> AfcResult
                     .and_then(Value::as_str)
                     .map(String::from);
                 items.push(TurnItem::OpaqueReasoning {
-                    provider: OPENAI_PROVIDER_ID.to_string(),
+                    provider: dialect.provider.to_string(),
                     id,
                     summary,
                     opaque_state,
@@ -411,7 +418,7 @@ pub fn decode_responses_response(raw: &Value, expected_model: &str) -> AfcResult
                     .unwrap_or_default();
                 if role != "assistant" {
                     return Err(AfcError::InvalidProtocol(format!(
-                        "unexpected OpenAI output message role '{role}'"
+                        "unexpected {label} output message role '{role}'"
                     )));
                 }
                 let phase = match entry.get("phase").and_then(Value::as_str) {
@@ -420,7 +427,7 @@ pub fn decode_responses_response(raw: &Value, expected_model: &str) -> AfcResult
                     None => None,
                     Some(other) => {
                         return Err(AfcError::InvalidProtocol(format!(
-                            "unexpected OpenAI assistant phase '{other}'"
+                            "unexpected {label} assistant phase '{other}'"
                         )));
                     }
                 };
@@ -428,9 +435,9 @@ pub fn decode_responses_response(raw: &Value, expected_model: &str) -> AfcResult
                     .get("content")
                     .and_then(Value::as_array)
                     .ok_or_else(|| {
-                        AfcError::InvalidProtocol(
-                            "OpenAI output message missing 'content' array".into(),
-                        )
+                        AfcError::InvalidProtocol(format!(
+                            "{label} output message missing 'content' array"
+                        ))
                     })?;
                 let mut parts = Vec::new();
                 for block in content {
@@ -442,9 +449,9 @@ pub fn decode_responses_response(raw: &Value, expected_model: &str) -> AfcResult
                         "output_text" => {
                             let text =
                                 block.get("text").and_then(Value::as_str).ok_or_else(|| {
-                                    AfcError::InvalidProtocol(
-                                        "OpenAI output_text block missing string 'text'".into(),
-                                    )
+                                    AfcError::InvalidProtocol(format!(
+                                        "{label} output_text block missing string 'text'"
+                                    ))
                                 })?;
                             parts.push(text.to_string());
                         }
@@ -460,7 +467,7 @@ pub fn decode_responses_response(raw: &Value, expected_model: &str) -> AfcResult
                         }
                         other => {
                             return Err(AfcError::InvalidProtocol(format!(
-                                "unsupported OpenAI message content block type '{other}'"
+                                "unsupported {label} message content block type '{other}'"
                             )));
                         }
                     }
@@ -475,53 +482,23 @@ pub fn decode_responses_response(raw: &Value, expected_model: &str) -> AfcResult
                     .get("call_id")
                     .and_then(Value::as_str)
                     .ok_or_else(|| {
-                        AfcError::InvalidProtocol("OpenAI function_call missing 'call_id'".into())
+                        AfcError::InvalidProtocol(format!(
+                            "{label} function_call missing 'call_id'"
+                        ))
                     })?;
                 let name = entry.get("name").and_then(Value::as_str).ok_or_else(|| {
-                    AfcError::InvalidProtocol("OpenAI function_call missing 'name'".into())
+                    AfcError::InvalidProtocol(format!("{label} function_call missing 'name'"))
                 })?;
                 let raw_args = entry
                     .get("arguments")
                     .and_then(Value::as_str)
                     .ok_or_else(|| {
-                        AfcError::InvalidProtocol(
-                            "OpenAI function_call missing JSON string 'arguments'".into(),
-                        )
+                        AfcError::InvalidProtocol(format!(
+                            "{label} function_call missing JSON string 'arguments'"
+                        ))
                     })?;
 
-                let tool = match name {
-                    EXEC_TOOL_NAME => {
-                        let parsed: ExecWireArgs =
-                            serde_json::from_str(raw_args).map_err(|err| {
-                                AfcError::InvalidProtocol(format!(
-                                    "invalid strict JSON arguments for 'exec': {err}"
-                                ))
-                            })?;
-                        CodeToolCall::Exec {
-                            command: parsed.command,
-                            timeout_secs: parsed.timeout_secs,
-                        }
-                    }
-                    FINISH_TOOL_NAME => {
-                        let parsed: FinishWireArgs =
-                            serde_json::from_str(raw_args).map_err(|err| {
-                                AfcError::InvalidProtocol(format!(
-                                    "invalid strict JSON arguments for 'finish': {err}"
-                                ))
-                            })?;
-                        CodeToolCall::Finish(FinishPayload {
-                            summary: parsed.summary,
-                            verification: parsed.verification,
-                            changed_files: parsed.changed_files,
-                        })
-                    }
-                    other => {
-                        return Err(AfcError::InvalidProtocol(format!(
-                            "tool '{other}' is outside the bounded code space (expected exec or finish)"
-                        )));
-                    }
-                };
-
+                let tool = crate::wire::decode_tool(name, raw_args)?;
                 items.push(TurnItem::ToolCall {
                     call_id: call_id.to_string(),
                     tool,
@@ -529,7 +506,7 @@ pub fn decode_responses_response(raw: &Value, expected_model: &str) -> AfcResult
             }
             other => {
                 return Err(AfcError::InvalidProtocol(format!(
-                    "unsupported OpenAI Responses output item type '{other}'"
+                    "unsupported {label} Responses output item type '{other}'"
                 )));
             }
         }
@@ -549,11 +526,11 @@ pub fn decode_responses_response(raw: &Value, expected_model: &str) -> AfcResult
         usage,
         request_id,
         charter_receipt: None,
-        provider: Some(OPENAI_PROVIDER_ID.to_string()),
+        provider: Some(dialect.provider.to_string()),
     })
 }
 
-fn decode_usage(value: &Value) -> Option<TokenUsage> {
+pub(crate) fn decode_usage(value: &Value) -> Option<TokenUsage> {
     let input_tokens = value.get("input_tokens")?.as_u64()?;
     let output_tokens = value.get("output_tokens")?.as_u64()?;
     let reasoning_tokens = value

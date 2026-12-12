@@ -424,6 +424,27 @@ where
 
         let completion = match self.completer.complete(completion_input).await {
             Ok(out) => out,
+            Err(AfcError::RejectedResponse { response, source }) => {
+                // Adapter-level rejection still carries chargeable model usage.
+                if let Some(usage) = response.usage {
+                    let completion = ModelCompletionOutput {
+                        model: response.model,
+                        provider: response.provider.unwrap_or_else(|| "unknown".into()),
+                        stop_reason: response.stop_reason,
+                        items: vec![],
+                        usage,
+                        request_id: response.request_id.unwrap_or_default(),
+                    };
+                    if let Err(err) = self
+                        .usage_recorder
+                        .record_usage(&authority, &wire.session_id, &completion)
+                        .await
+                    {
+                        return afc_error_response(&err);
+                    }
+                }
+                return afc_error_response(&source);
+            }
             Err(err) => return afc_error_response(&err),
         };
 

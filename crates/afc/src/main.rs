@@ -13,14 +13,14 @@ use afc::{
     CharterReceiptRef, CharterSpec, CodeSpaceRunner, CommandExecutor, CompleteRunLeaseRequest,
     DEFAULT_TEARDOWN_TIMEOUT, EndpointPolicy, EventSink, ExecGateway, ExecGatewayConfig,
     FileBoardStore, FixtureAdapter, FixtureTurn, GatewayAdapter, GatewayConfig, GeminiConfig,
-    GeminiGenerateContentAdapter, HeaderAlertCallback, JsonRunStore, ModelClient,
-    ModelCommandReviewer, ModelReviewerConfig, NewBoardPost, NoopEventSink, OpenAiConfig,
-    OpenAiResponsesAdapter, OpenExecLeaseRequest, OpenRunLeaseRequest, PathClaim, PostKind,
-    PromptApprovalGate, ReasoningEffort, RetryModelClient, RetryPolicy, ReviewerProvider,
-    RunControl, RunLeaseClient, RunLeaseClientConfig, RunSettlementState, RunState, RunStatus,
-    RunStore, SecretRedactor, SessionIdPolicy, ShellExecutor, ShellExecutorConfig, TurnItem,
-    WrapperExecutor, WrapperExecutorConfig, split_shell_words, teardown_executor,
-    validate_gemini_model_name,
+    GeminiGenerateContentAdapter, HeaderAlertCallback, JsonRunStore, LocalAdapter, LocalConfig,
+    LocalRuntime, ModelClient, ModelCommandReviewer, ModelReviewerConfig, NewBoardPost,
+    NoopEventSink, OpenAiConfig, OpenAiResponsesAdapter, OpenExecLeaseRequest, OpenRunLeaseRequest,
+    PathClaim, PostKind, PromptApprovalGate, ReasoningEffort, RetryModelClient, RetryPolicy,
+    ReviewerProvider, RunControl, RunLeaseClient, RunLeaseClientConfig, RunSettlementState,
+    RunState, RunStatus, RunStore, SecretRedactor, SessionIdPolicy, ShellExecutor,
+    ShellExecutorConfig, TurnItem, WireTrace, WrapperExecutor, WrapperExecutorConfig,
+    split_shell_words, teardown_executor, validate_gemini_model_name,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use credentials::{
@@ -44,29 +44,36 @@ const DEFAULT_FIRST_PARTY_BASE_URL: &str = "https://ai.windstream.ai";
 const ORG_CONTEXT_HEADER: &str = "x-windstream-organization";
 const ACCOUNT_ALERT_HEADER: &str = "x-ws-account-alert";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProviderArg {
-    /// OpenAI Responses API (OPENAI_API_KEY env var, or read-only macOS Keychain fallback)
+    /// A bare --provider local is resolved before building a client.
+    Local(Option<LocalRuntime>),
     Openai,
-    /// Google Gemini generateContent API (GEMINI_API_KEY/GOOGLE_API_KEY env var, or macOS Keychain fallback)
     Gemini,
-    /// Anthropic Messages API (ANTHROPIC_API_KEY or macOS Keychain)
     Anthropic,
-    /// Generic AFC Turn IR HTTP gateway (AFC_GATEWAY_URL + AFC_GATEWAY_TOKEN, or macOS Keychain)
     Gateway,
-    /// Wind Stream AI & Execution Gateway (WINDSTREAM_API_KEY env var, or macOS Keychain fallback)
     Windstream,
 }
 
-impl From<ProviderArg> for CredentialProvider {
-    fn from(value: ProviderArg) -> Self {
-        match value {
+impl std::str::FromStr for ProviderArg {
+    type Err = String;
+    fn from_str(raw: &str) -> Result<Self, String> {
+        parse_provider_name(raw).ok_or_else(|| format!("valid providers are {VALID_PROVIDERS}"))
+    }
+}
+
+impl TryFrom<ProviderArg> for CredentialProvider {
+    type Error = String;
+    fn try_from(value: ProviderArg) -> Result<Self, Self::Error> {
+        Ok(match value {
+            ProviderArg::Local(Some(runtime)) => Self::Local(runtime),
+            ProviderArg::Local(None) => return Err("local runtime is required".into()),
             ProviderArg::Anthropic => Self::Anthropic,
             ProviderArg::Openai => Self::Openai,
             ProviderArg::Gemini => Self::Gemini,
             ProviderArg::Gateway => Self::Gateway,
             ProviderArg::Windstream => Self::Windstream,
-        }
+        })
     }
 }
 
@@ -93,15 +100,16 @@ impl EffortArg {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Run a bounded `code` space task against an OpenAI, Gemini, or Anthropic model.
+    /// Run a bounded `code` space task against a cloud or local model.
     ///
     /// Pass a consolidated model slug with `-m` (e.g. `-m gemini-4-carbon-high`,
     /// `-m gpt-6-astra`, `-m anthropic/claude-sonnet-5-5`, or `-m openai/custom-model-medium`),
-    /// or set `AFC_MODEL`. Credentials resolve env-first (`OPENAI_API_KEY`,
+    /// or set `AFC_MODEL`. For local inference use `local/lmstudio/<id>` or `local/ollama/<id>`.
+    /// Local runtimes use only their own optional token. Cloud credentials resolve env-first (`OPENAI_API_KEY`,
     /// `GEMINI_API_KEY`/`GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`) with read-only macOS Keychain
     /// fallback and active-secret redaction. Commands require approval unless `-y`/`--yes` is set.
     Run {
-        /// Model slug `[provider/]model[-low|-medium|-high|-none]` (falls back to `AFC_MODEL`).
+        /// Model slug `[provider/]model[-effort]` or `local/<runtime>/<exact-id>` (defaults to `AFC_MODEL`).
         #[arg(short = 'm', long)]
         model: Option<String>,
         /// Explicit reasoning effort override (`low`, `medium`, `high`, or `none`).
@@ -122,6 +130,9 @@ enum Commands {
         /// Directory where the durable JSON run snapshot and JSONL event log are saved.
         #[arg(long)]
         output_dir: Option<PathBuf>,
+        /// Save redacted local request/response bodies as <run_id>.wire.jsonl.
+        #[arg(long, requires = "output_dir")]
+        trace_wire: bool,
         /// Enforce fail-closed read-only workspace execution (rolls back mutations on violation).
         #[arg(long, conflicts_with_all = ["allow_paths", "exec_endpoint"])]
         read_only: bool,
@@ -169,15 +180,18 @@ enum Commands {
         #[arg(long)]
         charter: Option<PathBuf>,
 
-        // --- Hidden plumbing & backwards-compatibility flags ---
-        /// Explicit model provider (`openai`, `gemini`, `anthropic`, `gateway`, or `windstream`; falls back to `AFC_PROVIDER`).
-        #[arg(long, value_enum, hide = true)]
+        /// Explicit model provider (including `local`; falls back to `AFC_PROVIDER`).
+        #[arg(long)]
         provider: Option<ProviderArg>,
+        /// Local runtime: lmstudio or ollama (or AFC_LOCAL_RUNTIME).
+        #[arg(long)]
+        runtime: Option<LocalRuntime>,
+        // --- Hidden plumbing & backwards-compatibility flags ---
         /// Legacy alias for `--effort none`.
         #[arg(long, hide = true)]
         no_effort: bool,
         /// Independent advisory auditor provider (never grants execution authority).
-        #[arg(long, value_enum, requires = "reviewer_model", hide = true)]
+        #[arg(long, requires = "reviewer_model", hide = true)]
         reviewer_provider: Option<ProviderArg>,
         /// Explicit advisory auditor model.
         #[arg(long, requires = "reviewer_provider", hide = true)]
@@ -207,7 +221,7 @@ enum Commands {
         #[arg(long, default_value_t = 2, hide = true)]
         retries: u32,
         /// Optional endpoint override (validated strictly by the provider's EndpointPolicy).
-        #[arg(long, hide = true)]
+        #[arg(long)]
         endpoint: Option<String>,
         /// Caller/run session identifier sent in `GatewayTurnRequest` (`AFC_SESSION_ID` fallback).
         #[arg(long, hide = true)]
@@ -406,6 +420,7 @@ fn build_provider_client(
     retries: u32,
     redactor: &SecretRedactor,
     quiet_or_json: bool,
+    wire_trace: Option<Arc<WireTrace>>,
 ) -> Result<Arc<dyn ModelClient>, String> {
     build_provider_client_with_gateway_opts(
         provider,
@@ -423,6 +438,7 @@ fn build_provider_client(
         retries,
         redactor,
         quiet_or_json,
+        wire_trace,
     )
 }
 
@@ -443,8 +459,27 @@ fn build_provider_client_with_gateway_opts(
     retries: u32,
     redactor: &SecretRedactor,
     quiet_or_json: bool,
+    wire_trace: Option<Arc<WireTrace>>,
 ) -> Result<Arc<dyn ModelClient>, String> {
     let base: Arc<dyn ModelClient> = match provider {
+        ProviderArg::Local(runtime) => {
+            let runtime = runtime.ok_or("local runtime is required")?;
+            let mut config = LocalConfig::new(runtime);
+            config.timeout = timeout;
+            config.api_token = (!api_key.is_empty()).then(|| api_key.to_string());
+            if let Some(endpoint) = endpoint {
+                config.endpoint = endpoint;
+            }
+            if let Some(tokens) = max_output_tokens {
+                config.max_output_tokens = tokens;
+            }
+            let mut adapter = LocalAdapter::new(config)
+                .map_err(|e| format!("invalid local adapter configuration: {e}"))?;
+            if let Some(trace) = wire_trace {
+                adapter = adapter.with_trace(trace);
+            }
+            Arc::new(adapter)
+        }
         ProviderArg::Anthropic => {
             let mut cfg = afc::AnthropicConfig::new(api_key).with_timeout(timeout);
             if let Some(ep) = endpoint {
@@ -578,7 +613,10 @@ fn resolve_gateway_target_mode(
                 )
             }
         }
-        ProviderArg::Openai | ProviderArg::Gemini | ProviderArg::Anthropic => {
+        ProviderArg::Openai
+        | ProviderArg::Gemini
+        | ProviderArg::Anthropic
+        | ProviderArg::Local(_) => {
             if sandbox_requested {
                 return Err(
                     "--sandbox requires --provider windstream (or --provider gateway with AFC_GATEWAY_URL)"
@@ -639,6 +677,7 @@ async fn run_live(
     reviewer_endpoint: Option<String>,
     charter_path: Option<PathBuf>,
     output_dir: Option<PathBuf>,
+    trace_wire: bool,
     keychain_service: String,
     no_keychain: bool,
     yes: bool,
@@ -652,6 +691,14 @@ async fn run_live(
     }
     if task.trim().is_empty() {
         return Err("task prompt must be non-empty".to_string());
+    }
+    if trace_wire && !matches!(provider, ProviderArg::Local(_)) {
+        return Err("--trace-wire currently requires a local provider".into());
+    }
+    if let ProviderArg::Local(Some(runtime)) = provider {
+        runtime
+            .validate_effort(effort)
+            .map_err(|err| err.to_string())?;
     }
     if !cwd.is_dir() {
         return Err(format!(
@@ -705,7 +752,8 @@ async fn run_live(
         keychain_service,
         use_keychain: !no_keychain,
     };
-    let resolved_cred = resolve_provider_credential(provider.into(), &cred_options)?;
+    let credential_provider = CredentialProvider::try_from(provider)?;
+    let resolved_cred = resolve_provider_credential(credential_provider, &cred_options)?;
     let api_key = resolved_cred.secret;
     let mut redactor = build_active_secret_redactor(&api_key);
     if let Ok(varlock_env) = std::env::var("__VARLOCK_ENV") {
@@ -718,6 +766,26 @@ async fn run_live(
     if let Some(token) = &exec_token {
         redactor.register_secret(token.clone());
     }
+    let local_run_id =
+        matches!(provider, ProviderArg::Local(_)).then(|| uuid::Uuid::new_v4().to_string());
+    let wire_trace = if trace_wire {
+        let run_id = local_run_id
+            .as_deref()
+            .expect("local trace provider checked");
+        let dir = output_dir
+            .as_ref()
+            .ok_or("--trace-wire requires --output-dir")?;
+        Some(Arc::new(
+            WireTrace::create(
+                &dir.join(format!("{run_id}.wire.jsonl")),
+                run_id,
+                redactor.clone(),
+            )
+            .map_err(|e| format!("cannot create wire trace: {e}"))?,
+        ))
+    } else {
+        None
+    };
 
     let is_run_lease_mode = matches!(gateway_target, Some(GatewayTargetMode::RunLease { .. }));
     let (authority_mode, loaded_charter) =
@@ -754,14 +822,17 @@ async fn run_live(
             ProviderArg::Anthropic => ReviewerProvider::Anthropic,
             ProviderArg::Openai => ReviewerProvider::Openai,
             ProviderArg::Gemini => ReviewerProvider::Gemini,
-            ProviderArg::Gateway | ProviderArg::Windstream => {
+            ProviderArg::Gateway | ProviderArg::Windstream | ProviderArg::Local(_) => {
                 return Err(
                     "--reviewer-provider supports only direct providers (openai, gemini, or anthropic)"
                         .to_string(),
                 );
             }
         };
-        let credential = resolve_provider_credential(rev_provider.into(), &cred_options)?;
+        let credential = resolve_provider_credential(
+            CredentialProvider::try_from(rev_provider)?,
+            &cred_options,
+        )?;
         redactor.register_secret(credential.secret.clone());
         let mut config = ModelReviewerConfig::new(rev_provider_enum, rev_model, credential.secret);
         config.effort = match reviewer_effort {
@@ -972,6 +1043,7 @@ async fn run_live(
                 retries,
                 &redactor,
                 json_output || quiet,
+                None,
             ) {
                 Ok(client) => client,
                 Err(err) => {
@@ -1003,6 +1075,7 @@ async fn run_live(
                 retries,
                 &redactor,
                 json_output || quiet,
+                None,
             )?
         }
         None => build_provider_client(
@@ -1017,6 +1090,7 @@ async fn run_live(
             retries,
             &redactor,
             json_output || quiet,
+            wire_trace,
         )?,
     };
 
@@ -1209,6 +1283,8 @@ async fn run_live(
         .with_control(control.clone());
     if let Some((_, ref admitted)) = active_lease {
         runner = runner.with_run_id(admitted.run_id.clone());
+    } else if let Some(run_id) = local_run_id {
+        runner = runner.with_run_id(run_id);
     }
     if let Some(charter) = loaded_charter {
         runner = runner.with_charter(charter, authority_mode);
@@ -1816,10 +1892,12 @@ fn print_quiet_summary(state: &RunState, redactor: Option<&SecretRedactor>) {
     println!("{}", format_quiet_summary(state, redactor));
 }
 
-const VALID_PROVIDERS: &str = "openai, gemini, anthropic, gateway, windstream";
+const VALID_PROVIDERS: &str = "openai, gemini, anthropic, gateway, windstream, lmstudio, local";
 
 fn parse_provider_name(raw: &str) -> Option<ProviderArg> {
     match raw.trim().to_ascii_lowercase().as_str() {
+        "lmstudio" => Some(ProviderArg::Local(Some(LocalRuntime::LmStudio))),
+        "local" => Some(ProviderArg::Local(None)),
         "openai" => Some(ProviderArg::Openai),
         "gemini" => Some(ProviderArg::Gemini),
         "anthropic" => Some(ProviderArg::Anthropic),
@@ -1867,6 +1945,71 @@ fn split_effort_suffix(model: &str) -> (&str, Option<Option<ReasoningEffort>>) {
     (model, None)
 }
 
+/// Local IDs are opaque after an optional, known runtime prefix. Never infer a
+/// cloud provider or split an effort suffix from the remaining model name.
+fn local_model(
+    raw: &str,
+    cli_provider: Option<ProviderArg>,
+    env_provider: Option<ProviderArg>,
+    model_from_cli: bool,
+    cli_runtime: Option<LocalRuntime>,
+    env_runtime: Option<&str>,
+) -> Result<Option<(LocalRuntime, String)>, String> {
+    let selected = cli_provider.or(env_provider);
+    let prefix = raw.split_once('/').and_then(|(head, rest)| {
+        match parse_provider_name(head)? {
+            ProviderArg::Local(None) => Some((None, rest)),
+            // With --provider local, a bare lmstudio/ can be a model namespace.
+            ProviderArg::Local(Some(runtime)) if selected != Some(ProviderArg::Local(None)) => {
+                Some((Some(runtime), rest))
+            }
+            _ => None,
+        }
+    });
+    if prefix.is_none() && !matches!(selected, Some(ProviderArg::Local(_))) {
+        if cli_runtime.is_some() {
+            return Err("--runtime requires a local provider".into());
+        }
+        return Ok(None);
+    }
+    if prefix.is_some()
+        && (cli_provider.is_some() || !model_from_cli)
+        && selected.is_some_and(|p| !matches!(p, ProviderArg::Local(_)))
+    {
+        return Err(
+            "conflicting provider: local model prefix disagrees with provider selection".into(),
+        );
+    }
+    let (prefix_runtime, body) = match prefix {
+        Some((None, rest)) => rest
+            .split_once('/')
+            .and_then(|(head, id)| head.parse::<LocalRuntime>().ok().map(|r| (Some(r), id)))
+            .unwrap_or((None, rest)),
+        Some(legacy) => legacy,
+        None => (None, raw),
+    };
+    let alias = match selected {
+        Some(ProviderArg::Local(runtime)) => runtime,
+        _ => None,
+    };
+    let explicit = prefix_runtime.or(cli_runtime);
+    if prefix_runtime.zip(cli_runtime).is_some_and(|(a, b)| a != b)
+        || (cli_provider.is_some() && alias.zip(explicit).is_some_and(|(a, b)| a != b))
+    {
+        return Err("conflicting local runtime selections".into());
+    }
+    let runtime = match explicit.or(alias) {
+        Some(runtime) => runtime,
+        None => env_runtime
+            .ok_or("local provider requires --runtime or AFC_LOCAL_RUNTIME")?
+            .parse()?,
+    };
+    if body.trim().is_empty() {
+        return Err("--model must be a non-empty model identifier".into());
+    }
+    Ok(Some((runtime, body.into())))
+}
+
 #[cfg(test)]
 fn resolve_model_spec(
     cli_provider: Option<ProviderArg>,
@@ -1885,6 +2028,8 @@ fn resolve_model_spec(
         env_model,
         false,
         false,
+        None,
+        None,
     )
 }
 
@@ -1901,6 +2046,8 @@ fn resolve_model_spec_with_env(
     env_model: Option<String>,
     has_windstream_api_key: bool,
     has_gateway_url: bool,
+    cli_runtime: Option<LocalRuntime>,
+    env_runtime: Option<&str>,
 ) -> Result<(ProviderArg, String, Option<ReasoningEffort>), String> {
     // 1. Validate raw --model / AFC_MODEL input.
     let (raw_model, model_from_cli) = match cli_model {
@@ -1951,6 +2098,18 @@ fn resolve_model_spec_with_env(
             None => Ok(None),
         }
     };
+
+    if let Some((runtime, model)) = local_model(
+        &raw_model,
+        cli_provider,
+        env_provider.as_deref().and_then(parse_provider_name),
+        model_from_cli,
+        cli_runtime,
+        env_runtime,
+    )? {
+        let effort = cli_effort.and_then(EffortArg::into_reasoning_effort);
+        return Ok((ProviderArg::Local(Some(runtime)), model, effort));
+    }
 
     // Check for explicit `gateway/` or `windstream/` prefix in `--model`.
     let explicit_gw_prefix = match raw_model.split_once('/') {
@@ -2202,6 +2361,7 @@ async fn main() -> ExitCode {
             quiet,
             json,
             output_dir,
+            trace_wire,
             read_only,
             allow_paths,
             worktree,
@@ -2214,6 +2374,7 @@ async fn main() -> ExitCode {
             max_tokens,
             charter,
             provider,
+            runtime,
             no_effort,
             reviewer_provider,
             reviewer_model,
@@ -2237,17 +2398,22 @@ async fn main() -> ExitCode {
             let has_gw_url = std::env::var("AFC_GATEWAY_URL")
                 .ok()
                 .is_some_and(|v| !v.trim().is_empty());
+            let env_provider = std::env::var("AFC_PROVIDER").ok();
+            let env_model = std::env::var("AFC_MODEL").ok();
+            let env_runtime = std::env::var("AFC_LOCAL_RUNTIME").ok();
             let (provider, wire_model, resolved_effort) = match resolve_model_spec_with_env(
                 provider,
                 model,
                 effort,
                 no_effort,
-                std::env::var("AFC_PROVIDER").ok(),
-                std::env::var("AFC_MODEL").ok(),
+                env_provider,
+                env_model,
                 has_ws_key,
                 has_gw_url,
+                runtime,
+                env_runtime.as_deref(),
             ) {
-                Ok(v) => v,
+                Ok(selection) => selection,
                 Err(err) => {
                     eprintln!("error: {err}");
                     return ExitCode::FAILURE;
@@ -2311,6 +2477,7 @@ async fn main() -> ExitCode {
                 reviewer_endpoint,
                 charter,
                 output_dir,
+                trace_wire,
                 keychain_service,
                 no_keychain,
                 yes,
@@ -2347,6 +2514,136 @@ mod tests {
     use super::*;
     use afc::{FinishPayload, PromptChannels, RunStatus};
 
+    #[test]
+    fn local_runtime_selection_preserves_models_and_rejects_conflicts() {
+        use LocalRuntime::{LmStudio, Ollama};
+        let resolve = |provider, model, runtime, default| {
+            local_model(model, provider, None, true, runtime, default)
+        };
+        let local = Some(ProviderArg::Local(None));
+        for (provider, slug, flag, default, expected, id) in [
+            (
+                None,
+                "local/lmstudio/vendor/model-high",
+                None,
+                None,
+                LmStudio,
+                "vendor/model-high",
+            ),
+            (
+                None,
+                "local/ollama/model:32b",
+                None,
+                Some("lmstudio"),
+                Ollama,
+                "model:32b",
+            ),
+            (
+                None,
+                "LOCAL/Ollama/model:32b",
+                None,
+                None,
+                Ollama,
+                "model:32b",
+            ),
+            (
+                local,
+                "lmstudio/model-high",
+                Some(Ollama),
+                None,
+                Ollama,
+                "lmstudio/model-high",
+            ),
+            (
+                None,
+                "local/vendor/model",
+                None,
+                Some("ollama"),
+                Ollama,
+                "vendor/model",
+            ),
+            (local, "model", None, Some("ollama"), Ollama, "model"),
+        ] {
+            assert_eq!(
+                resolve(provider, slug, flag, default).unwrap(),
+                Some((expected, id.to_string()))
+            );
+        }
+        assert!(resolve(local, "model", None, None).is_err());
+        assert!(resolve(None, "local/ollama/model", Some(LmStudio), None).is_err());
+        assert!(resolve(None, "local/ollama/", None, None).is_err());
+        assert!(resolve(None, "local/model", None, Some("unknown")).is_err());
+        assert!(resolve(None, "gemini-4-neon", Some(Ollama), None).is_err());
+    }
+
+    #[test]
+    fn local_model_selection_preserves_ids_and_ignores_cloud_defaults() {
+        for (provider, cli_model, env_provider, env_model) in [
+            (None, Some("lmstudio/openai/local-coder-high"), None, None),
+            (
+                Some(ProviderArg::Local(Some(LocalRuntime::LmStudio))),
+                Some("openai/local-coder-high"),
+                None,
+                None,
+            ),
+            (
+                None,
+                Some("openai/local-coder-high"),
+                Some("lmstudio"),
+                None,
+            ),
+            (
+                None,
+                None,
+                Some("lmstudio"),
+                Some("openai/local-coder-high"),
+            ),
+            (
+                None,
+                Some("lmstudio/openai/local-coder-high"),
+                Some("gateway"),
+                None,
+            ),
+        ] {
+            let (p, m, effort) = resolve_model_spec(
+                provider,
+                cli_model.map(String::from),
+                None,
+                false,
+                env_provider.map(String::from),
+                env_model.map(String::from),
+            )
+            .unwrap();
+            assert_eq!(p, ProviderArg::Local(Some(LocalRuntime::LmStudio)));
+            assert_eq!(m, "openai/local-coder-high");
+            assert_eq!(effort, None);
+        }
+        assert!(
+            resolve_model_spec(
+                Some(ProviderArg::Openai),
+                Some("lmstudio/model".into()),
+                None,
+                false,
+                None,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_model_spec(None, Some("lmstudio/".into()), None, false, None, None).is_err()
+        );
+        let (_, model, effort) = resolve_model_spec(
+            None,
+            Some("lmstudio/model-high".into()),
+            Some(EffortArg::High),
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(model, "model-high");
+        assert_eq!(effort, Some(ReasoningEffort::High));
+    }
     #[test]
     fn resolve_model_spec_parses_agy_style_slugs_and_fails_closed() {
         // Bare provider-prefixed model defaults to Medium effort.
@@ -2505,6 +2802,8 @@ mod tests {
             None,
             true,
             false,
+            None,
+            None,
         )
         .unwrap();
         assert_eq!(p, ProviderArg::Windstream);
@@ -2521,6 +2820,8 @@ mod tests {
             None,
             true,
             false,
+            None,
+            None,
         )
         .unwrap();
         assert_eq!(p, ProviderArg::Windstream);
@@ -2537,6 +2838,8 @@ mod tests {
             None,
             true,
             true,
+            None,
+            None,
         )
         .unwrap();
         assert_eq!(p, ProviderArg::Gateway);
@@ -2553,6 +2856,8 @@ mod tests {
             None,
             true,
             false,
+            None,
+            None,
         )
         .unwrap();
         assert_eq!(p, ProviderArg::Openai);
@@ -2577,6 +2882,7 @@ mod tests {
             0,
             &redactor,
             true,
+            None,
         ) {
             Ok(_) => panic!("expected missing endpoint error"),
             Err(e) => e,
@@ -2599,6 +2905,7 @@ mod tests {
             0,
             &redactor,
             true,
+            None,
         ) {
             Ok(_) => panic!("expected plain HTTP rejection"),
             Err(e) => e,
@@ -2622,6 +2929,7 @@ mod tests {
                 2,
                 &redactor,
                 true,
+                None,
             )
             .is_ok()
         );
@@ -2638,6 +2946,7 @@ mod tests {
                 0,
                 &redactor,
                 true,
+                None,
             )
             .is_ok()
         );

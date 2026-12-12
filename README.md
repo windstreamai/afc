@@ -175,6 +175,7 @@ afc run -m gemini-4-carbon \
 
 Ready-to-run multi-model and operational recipes live in [`cookbook/`](cookbook/README.md):
 
+- [**Diagnose a Local Model**](cookbook/local-model-diagnostics.md) — run models through LM Studio or Ollama, inspect redacted request/response traces with a capable observer, and compare independent runs with coached runs. Includes a [Bionic delegation skill](skills/afc-local-model/SKILL.md).
 - [**Push Judgment into Determinism (`@poteto`'s 7-Layer Stack)**](cookbook/deterministic-codebase-hardening.md) — use `gemini-4-neon` to delete dead legacy code, tighten types/lints, and replace brittle mock unit tests with behavioral and safety checks.
 - [**Real-Time Anti-Sandbagging Monitor**](cookbook/anti-sandbagging-monitor.md) — pair your preferred working model with a live `gemini-4-neon` watchdog over `.events.jsonl` and `afc board` to catch polling/`sleep` loops and course-correct mid-flight.
 - [**Board-Coordinated Parallel Swarms**](cookbook/board-coordinated-swarm.md) — fan out `--read-only` `gemini-4-hydrogen-low` scouts and `--worktree --allow-path` slice builders coordinating mid-flight over `afc board`.
@@ -196,11 +197,27 @@ There is intentionally **no `--api-key` CLI flag**. Credentials resolve **env-fi
 
 | Provider | Model Prefix Inference | Environment Variable(s) | macOS Keychain Account (`-s afc`) | Wire Auth |
 |---|---|---|---|---|
+| `local` | `local/<runtime>/<exact-id>` with `lmstudio` or `ollama` | Optional `LM_STUDIO_API_TOKEN` or `OLLAMA_API_TOKEN` for the selected runtime | Never consulted | Optional bearer token on the runtime’s endpoint |
 | `windstream` | Auto-selected when `WINDSTREAM_API_KEY` is set (and `--provider` / `AFC_PROVIDER` / `AFC_GATEWAY_URL` are unset), `windstream/<model>`, or `--provider windstream` | `WINDSTREAM_API_KEY` (optional `WINDSTREAM_ORG`, `WINDSTREAM_BASE_URL` defaulting to `https://ai.windstream.ai`) | `windstream-api-key` | `Authorization: Bearer` (`/v1/runs` → `/v1/turns` → `/v1/runs/:id/complete` + Ed25519 `RunReceipt`) |
 | `gateway` | Auto-selected when `AFC_GATEWAY_URL` is set, `gateway/<model>`, or `--provider gateway` | `AFC_GATEWAY_TOKEN`, then `AFC_GATEWAY_API_KEY` (with `AFC_GATEWAY_URL` or `--endpoint`) | `gateway-token` | `Authorization: Bearer` (shared run-lease lifecycle or direct `afc.code.turn.v1` `TurnHandler`) |
 | `openai` | `gpt-*`, `o1*`, `o3*`, `o4*`, or `openai/<model>` | `OPENAI_API_KEY` | `openai-api-key` | `Authorization: Bearer` (Responses API, `store: false`) |
 | `gemini` | `gemini-*` or `gemini/<model>` | `GEMINI_API_KEY`, then `GOOGLE_API_KEY` | `gemini-api-key` | `x-goog-api-key` header (never URL query params) |
 | `anthropic` | `claude-*` or `anthropic/<model>` | `ANTHROPIC_API_KEY` | `anthropic-api-key` | `x-api-key` + `anthropic-version: 2023-06-01` (`/v1/messages`) |
+
+### Local models
+
+Choose a model with native tool support. Replace the example IDs with names served by your runtime.
+
+```bash
+afc run -m local/lmstudio/vendor/model-high 'Inspect the project and report how to run tests.'
+afc run -m local/ollama/model:32b 'Inspect the project and report how to run tests.'
+```
+
+AFC preserves the entire model ID, including vendor prefixes, tags and effort-like suffixes. To set a default runtime, use `AFC_LOCAL_RUNTIME=ollama afc run -m local/model:32b 'Inspect the project.'` An explicit runtime in the slug takes precedence over this default. You can also use `--provider local --runtime ollama -m model:32b`. The original `lmstudio/<id>` and `--provider lmstudio` forms still work.
+
+LM Studio uses `http://localhost:1234/v1/responses`. Ollama uses `http://localhost:11434/api/chat`. For a remote server, use HTTPS with the corresponding path or tunnel to loopback. AFC never falls back to cloud credentials or another model. The server controls where inference runs, so use [Ollama’s local-only mode](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features) when required. See [local diagnostics](cookbook/local-model-diagnostics.md) for tracing, Bionic delegation and model comparisons.
+
+### Cloud and gateway credentials
 
 Store keys once in macOS Keychain (prompts interactively without putting secrets in shell history or argv):
 
@@ -213,7 +230,7 @@ security add-generic-password -U -s afc -a anthropic-api-key -w
 
 With `WINDSTREAM_API_KEY` (or a self-hosted `AFC_GATEWAY_URL` + `AFC_GATEWAY_TOKEN`), pass `--sandbox` (and optional `--sandbox-provider <PROVIDER>`) to provision a managed remote `afc.exec.v1` sandbox lease (`/v1/exec/leases`) that automatically tears down before `/complete` so `RunState.run_receipt` (`--json`) seals both `line_items.model` and `line_items.execution`.
 
-**Model slug & environment fallbacks:** `-m <[provider/]model[-low|-medium|-high|-none]>` falls back to `AFC_MODEL` (and optional `AFC_PROVIDER` for custom bare model names). Trailing `-low`, `-medium`, `-high`, or `-none` sets reasoning effort (defaulting to `medium` when omitted; pass `--effort` to override explicitly). Ambiguous bare model names fail closed without guessing or substituting.
+**Cloud and gateway model slugs:** `-m <[provider/]model[-low|-medium|-high|-none]>` falls back to `AFC_MODEL` (and optional `AFC_PROVIDER` for custom bare model names). Trailing `-low`, `-medium`, `-high`, or `-none` sets reasoning effort (defaulting to `medium` when omitted; pass `--effort` to override explicitly). Ambiguous bare model names fail closed without guessing or substituting.
 
 ---
 
@@ -232,13 +249,17 @@ With `WINDSTREAM_API_KEY` (or a self-hosted `AFC_GATEWAY_URL` + `AFC_GATEWAY_TOK
 
 | Flag | Default | Description |
 |---|---|---|
-| `-m, --model <SLUG>` | `AFC_MODEL` | Model slug `[provider/]model[-low\|-medium\|-high\|-none]` (never silently substituted) |
-| `--effort <low\|medium\|high\|none>` | `medium` (or slug suffix) | Explicit reasoning effort override (preserves literal model name) |
+| `-m, --model <SLUG>` | `AFC_MODEL` | Model slug `[provider/]model[-low\|-medium\|-high\|-none]`; `local/<runtime>/<id>` preserves the exact ID and suffix |
+| `--provider <PROVIDER>` | `AFC_PROVIDER` | Explicit provider, including `local` |
+| `--runtime <lmstudio\|ollama>` | `AFC_LOCAL_RUNTIME` | Runtime for `local/<id>` or `--provider local`. Conflicting explicit runtime choices fail |
+| `--effort <low\|medium\|high\|none>` | `medium` (or slug suffix); unset for local runs | Explicit reasoning effort override; both local runtimes currently accept only `none` |
 | `-C, --cwd <DIR>` | `.` | Workspace root for command execution and ancestor `AGENTS.md` loading |
 | `-y, --yes` | `false` | Auto-approve `exec` commands (skips `[Y/n/a]` prompt) |
 | `-q, --quiet` | `false` | Silence progress; print strictly 3 redacted lines (conflicts with `--json`) |
 | `--json` | `false` | Emit redacted `RunState` JSON on `stdout` (silences `stderr` progress) |
 | `--output-dir <DIR>` | unset | Save durable `<run_id>.json` snapshot and `<run_id>.events.jsonl` log |
+| `--trace-wire` | `false` | Save redacted local request/response diagnostics in `<run_id>.wire.jsonl`; requires `--output-dir` |
+| `--endpoint <URL>` | provider default / `AFC_ENDPOINT` | Endpoint override validated by provider policy; use the full URL for the selected runtime |
 | `--read-only` | `false` | Enforce fail-closed read-only execution (`ReadOnlyViolation` + rollback on mutation) |
 | `--allow-path <GLOB>` | unset | Restrict file edits to matching relative paths/globs (repeatable; rolls back out-of-scope edits) |
 | `--worktree` | `false` | Execute in an isolated detached Git worktree and apply verified diff back on `finish` |
@@ -251,7 +272,7 @@ With `WINDSTREAM_API_KEY` (or a self-hosted `AFC_GATEWAY_URL` + `AFC_GATEWAY_TOK
 | `--max-tokens <N>` | unset | Aggregate total token ceiling across turns (`--max-total-tokens` alias) |
 | `--charter <PATH>` | neutral OSS charter | JSON `CharterSpec` file path enforcing `allowed_models` and SHA-256 receipt |
 
-*(Advanced plumbing flags `--provider`, `--endpoint`, `--session-id`, `--retries`, `--timeout-secs`, `--max-exec-timeout-secs`, `--max-output-tokens`, `--exec-endpoint`, `--exec-teardown-endpoint`, `--no-keychain`, `--keychain-service`, and `--reviewer-*` remain supported for gateway/CI scripting while hidden from default `--help`.)*
+*(Advanced plumbing flags `--session-id`, `--retries`, `--timeout-secs`, `--max-exec-timeout-secs`, `--max-output-tokens`, `--exec-endpoint`, `--exec-teardown-endpoint`, `--no-keychain`, `--keychain-service`, and `--reviewer-*` remain supported for gateway/CI scripting while hidden from default `--help`.)*
 
 ### `afc board <COMMAND>`
 

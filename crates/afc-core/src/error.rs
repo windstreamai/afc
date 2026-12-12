@@ -2,7 +2,7 @@
 
 use thiserror::Error;
 
-use crate::ir::{ReasoningEffort, StopReason};
+use crate::ir::{ReasoningEffort, StopReason, TurnResponse};
 
 /// Convenience result alias for `afc-core` operations.
 pub type AfcResult<T> = Result<T, AfcError>;
@@ -10,6 +10,15 @@ pub type AfcResult<T> = Result<T, AfcError>;
 /// Structured, fail-closed error taxonomy shared across core, adapters, and handlers.
 #[derive(Debug, Error)]
 pub enum AfcError {
+    /// A received response rejected by an adapter, retaining neutral receipt metadata
+    /// so the runner accounts for usage before returning the underlying failure.
+    /// `response.items` must be empty: rejected actions are never executable.
+    #[error("{source}")]
+    RejectedResponse {
+        response: Box<TurnResponse>,
+        #[source]
+        source: Box<AfcError>,
+    },
     /// Protocol or schema invariant violation (e.g., invalid tool call, duplicate `call_id`,
     /// text-only turn, `finish` combined with other tool calls, or invalid history).
     #[error("invalid protocol: {0}")]
@@ -86,6 +95,7 @@ impl AfcError {
     /// Returns a stable machine-readable error code for structured JSON responses.
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::RejectedResponse { source, .. } => source.error_code(),
             Self::InvalidProtocol(_) => "invalid_protocol",
             Self::ModelMismatch { .. } => "model_mismatch",
             Self::UnsupportedReasoningEffort { .. } => "unsupported_reasoning_effort",
@@ -110,6 +120,7 @@ impl AfcError {
     /// Maps the error to an HTTP status code suitable for gateway/handler boundaries.
     pub fn http_status(&self) -> u16 {
         match self {
+            Self::RejectedResponse { source, .. } => source.http_status(),
             Self::InvalidProtocol(_) | Self::UnsupportedReasoningEffort { .. } => 400,
             Self::Unauthorized(_) => 401,
             Self::CharterDenied(_) => 403,

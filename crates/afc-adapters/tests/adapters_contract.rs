@@ -737,6 +737,37 @@ async fn gateway_handler_roundtrip_proves_three_channel_zero_duplication_and_rec
 }
 
 #[tokio::test]
+async fn handler_accounts_for_adapter_rejections_before_returning_error() {
+    let usage = Arc::new(RecordingUsage::default());
+    let completer = Arc::new(RecordingCompleter::new(vec![], |input| {
+        afc_adapters::decode_lmstudio_response(
+            &json!({
+                "model": input.model, "status": "completed", "output": [],
+                "id": "rejected-local-1", "usage": {"input_tokens": 12, "output_tokens": 6, "total_tokens": 18},
+            }),
+            &input.model,
+        )?;
+        unreachable!("empty output must fail decoding")
+    }));
+    let (client, _) = build_gateway_pair(
+        completer,
+        usage.clone(),
+        "valid-token",
+        "acme/run-42",
+        TurnHandlerConfig::default(),
+        512 * 1024,
+    );
+    let error = client
+        .query(&sample_request("model-alpha", None, None))
+        .await
+        .unwrap_err();
+    assert_eq!(error.error_code(), "invalid_protocol");
+    let entries = usage.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].2.total_tokens, Some(18));
+}
+
+#[tokio::test]
 async fn gateway_and_handler_reject_duplicate_charter_injection() {
     let charter = sample_charter();
     let canonical = charter.render_canonical();
