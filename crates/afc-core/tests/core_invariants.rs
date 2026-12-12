@@ -1167,6 +1167,16 @@ async fn adapter_rejection_records_usage_and_charges_budget_without_executing() 
         assert!(executor.calls.lock().unwrap().is_empty());
         let snapshot = store.latest_snapshot().unwrap();
         assert_eq!(snapshot.status, RunStatus::Failed);
+        let events = store.events();
+        let terminal: Vec<_> = events
+            .iter()
+            .filter_map(|row| match &row.event {
+                AgentEvent::RunFinished { status, error, .. } => Some((*status, error.as_deref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(terminal, [(RunStatus::Failed, snapshot.error.as_deref())]);
+        assert_eq!(snapshot.error, Some(err.to_string()));
         assert_eq!(snapshot.receipts.len(), 1);
         assert_eq!(
             snapshot.receipts[0].usage.as_ref().unwrap().total_tokens,

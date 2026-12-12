@@ -910,7 +910,7 @@ async fn run_steps(
         }
 
         if let Some(err) = rejection {
-            return fail_and_persist(&mut state, effects, &mut event_seq, *err).await;
+            return Err(*err);
         }
 
         // Fail-closed model confirmation: never accept a silent model substitution.
