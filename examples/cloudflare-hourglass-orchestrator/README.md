@@ -1,4 +1,4 @@
-# Cloudflare Hourglass Orchestrator (`afc.code.turn.v1`)
+# Cloudflare Hourglass Orchestrator
 
 First-principles autonomous coding gateway and Cloudflare Workflows orchestrator pairing **AFC** (`Always Factory Coding`) with **Hourglass** container sandboxes on Cloudflare.
 
