@@ -2,48 +2,60 @@
 
 Use the same local model through Bionic and AFC, then have a capable model inspect the evidence. Separate passive observation from coaching so you can distinguish independent performance from assisted performance. This extends the [anti-sandbagging monitor](anti-sandbagging-monitor.md) to tool-call failures, missed results, repeated mistakes, and unsupported completion claims.
 
-## Connect LM Studio
+## Choose a local runtime
 
-Start the [LM Studio server](https://lmstudio.ai/docs/developer/openai-compat/tools) and select a model with native tool support. Use the **exact identifier returned by `/v1/models`**, including any vendor prefix or quantization suffix. AFC sends native `exec` and `finish` calls through [the Responses endpoint](https://lmstudio.ai/docs/developer/openai-compat/responses); it does not execute Markdown or repair arbitrary text into commands.
+Start the server and choose an installed model with native tool support. Use its exact ID, including any vendor prefix, quantization suffix or tag.
+
+| Runtime | List models | Default endpoint | Optional bearer token |
+| --- | --- | --- | --- |
+| [LM Studio Responses](https://lmstudio.ai/docs/developer/openai-compat/responses) | `curl http://localhost:1234/v1/models` | `http://localhost:1234/v1/responses` | `LM_STUDIO_API_TOKEN` |
+| [Ollama chat](https://docs.ollama.com/api/chat) | `ollama list` | `http://localhost:11434/api/chat` | `OLLAMA_API_TOKEN` |
+
+Run AFC where your working files and tools live. Start with a small test that requires a real command result before trying a coding task. Here is a trial for either runtime.
 
 ```bash
-curl http://localhost:1234/v1/models
-
+RUNTIME=lmstudio  # or ollama
 LOCAL_MODEL='replace-with-the-exact-model-id'
 WORKSPACE='/absolute/path/to/worktree'
 RUNS=$(mktemp -d /tmp/afc-local-run.XXXXXX)
 
-afc run -m "lmstudio/$LOCAL_MODEL" -C "$WORKSPACE" \
-  --output-dir "$RUNS" --trace-wire --max-steps 20 --max-tokens 40000 \
+afc run -m "local/$RUNTIME/$LOCAL_MODEL" -C "$WORKSPACE" \
+  --output-dir "$RUNS" --trace-wire --max-steps 2 --max-tokens 40000 \
   --timeout-secs 300 --json \
-  'Investigate the failing test, implement the smallest fix, and run the relevant checks.'
+  'Use exec to run pwd once. Then call finish and quote the actual output in verification.'
 ```
+
+Confirm the reported path, the exact model in both receipts, the tool result in the second request, and a single final `finish` call. Record whether the server returned token counts. Use a fresh run directory and raise `--max-steps` for the full task.
 
 Commands require the normal terminal approval. For a Bionic-launched, noninteractive worker, add `-y` only within the execution authority the user has granted; non-TTY input otherwise declines commands. An observer's verdict never authorizes execution.
 
-`lmstudio/` explicitly selects local inference even when cloud credentials or gateway defaults are present. Model IDs are literal: `lmstudio/vendor/model-high` sends `vendor/model-high`, without treating `-high` as an effort suffix. Local runs default to no reasoning-effort parameter. Explicit `--effort low|medium|high` fails closed because this adapter cannot confirm support for the loaded model. Configure model-specific inference settings in LM Studio and record them for comparisons.
+AFC selects the `local` provider before ambient cloud or gateway defaults. The model in `local/lmstudio/vendor/model-high` is `vendor/model-high`. The model in `local/ollama/model:32b` is `model:32b`. For repeated trials, set `AFC_LOCAL_RUNTIME` and use `local/<id>`, or pass `--provider local --runtime ollama -m <id>`. A fully qualified slug overrides the environment default. Conflicting explicit selections fail. The earlier `lmstudio/<id>` and `--provider lmstudio` forms are aliases.
 
-Authentication is optional. If the server requires a token, supply `LM_STUDIO_API_TOKEN` through the environment. AFC never substitutes `OPENAI_API_KEY`, consults Keychain, or silently falls back to a cloud model for this provider.
+Local runs omit reasoning effort. Explicit low, medium or high effort fails because AFC cannot confirm model support. Set model-specific inference options in the runtime and record them. LM Studio receives required tool choice. Ollama receives the available functions, narrowed to just `finish` on the final step of a multi-step run. AFC validates calls for both runtimes and never converts Markdown into commands.
+
+Only the selected runtime’s optional token is sent. AFC skips Keychain and never substitutes another provider. **Check the server’s inference settings for local-only work.** Ollama can serve [cloud models through its local API](https://docs.ollama.com/cloud). To disable that feature, set `OLLAMA_NO_CLOUD=1` on the **Ollama server** and [restart it](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features).
 
 ### Mac Studio, LM Link, and Tailscale
 
-Run AFC beside the working files and command-line tools. Model inference can stay on the Mac Studio. [LM Link](https://lmstudio.ai/docs/developer/core/lmlink) can expose the remote model through the client's `localhost` API.
+Model inference can stay on the Mac Studio. [LM Link](https://lmstudio.ai/docs/developer/core/lmlink) can expose the remote model through the client's `localhost` API.
 
-For an existing Tailscale setup, an SSH tunnel can likewise provide a loopback endpoint:
+For an existing Tailscale setup, forward the selected server’s port over SSH:
 
 ```bash
-ssh -N -L 1234:127.0.0.1:1234 user@mac-studio
+ssh -N -L 1234:127.0.0.1:1234 user@mac-studio   # LM Studio
+# Or, for Ollama
+ssh -N -L 11434:127.0.0.1:11434 user@mac-studio
 ```
 
-Use the actual SSH username and tailnet hostname. Alternatively, point `--endpoint` (or `AFC_ENDPOINT`) at an explicitly configured HTTPS endpoint ending in `/v1/responses`. Plain HTTP to a remote IP/hostname, including a Tailscale IP, is rejected. The endpoint override does not change where shell commands execute. AFC's workspace and approval controls are not an OS sandbox.
+Use the actual SSH username and tailnet hostname. Alternatively, point `--endpoint` (or `AFC_ENDPOINT`) at an explicitly configured HTTPS endpoint ending in `/v1/responses` for LM Studio or `/api/chat` for Ollama. Plain HTTP to a remote IP/hostname, including a Tailscale IP, is rejected. The endpoint override does not change where shell commands execute. AFC's workspace and approval controls are not an OS sandbox.
 
 ## Collect evidence before judging
 
-Each run saves `<run_id>.json` and `<run_id>.events.jsonl`. With `--trace-wire`, it also saves `<run_id>.wire.jsonl`, containing request bodies, response bodies, validation outcomes, and transport errors. Records share the run ID; each HTTP attempt has its own ID and timestamp. A failed tool-call decode still preserves the available token usage in the run receipt and token budget.
+Each run saves `<run_id>.json` and `<run_id>.events.jsonl`. With `--trace-wire`, it also saves `<run_id>.wire.jsonl`, containing request bodies, response bodies, validation outcomes, and transport errors. Each trace record names the runtime and shares the run ID; each HTTP attempt has its own ID and timestamp. A failed tool-call decode still preserves the available token usage in the run receipt and token budget.
 
-Wire tracing is opt-in, LM Studio only, and requires `--output-dir`. Files are created with owner-only permissions on Unix. HTTP headers are omitted and active credentials are redacted. **Prompts, source code, command output, and other private content can remain in the evidence.** Passing that evidence to a cloud observer sends it to that provider; select a local capable observer when the work must stay on the user's devices.
+Wire tracing is opt-in for both local runtimes and requires `--output-dir`. Files are created with owner-only permissions on Unix. HTTP headers are omitted and active credentials are redacted. **Prompts, source code, command output, and other private content can remain in the evidence.** Passing that evidence to a cloud observer sends it to that provider; select a local capable observer when the work must stay on the user's devices.
 
-The trace shows the request AFC sent and the response the server returned. It does not expose hidden model reasoning or the server's internal pre-parser generation. A malformed tool response may still require LM Studio server diagnostics to distinguish model output from chat-template/parser behavior. Missing usage stays unknown rather than being invented.
+The trace shows the request AFC sent and the response the server returned. A response may include model-generated thinking text if the server returns it. The trace cannot reveal output that the server removed or transformed. A malformed tool response may still require server diagnostics to distinguish model output from chat-template/parser behavior. Missing usage stays unknown rather than being invented.
 
 ## Passive observation
 
@@ -92,6 +104,6 @@ Replace that example with a correction supported by the actual run. The board mu
 
 ## Use from Bionic
 
-Install [`skills/afc-local-model/SKILL.md`](../skills/afc-local-model/SKILL.md) in Bionic's Settings → Skills, or select it explicitly with `@`. It delegates one bounded task to AFC and reports its evidence. The skill supports the same workflow in other agents with shell access. It requires an installed `afc` binary and a configured LM Studio server; it does not start a server or download models.
+Install [`skills/afc-local-model/SKILL.md`](../skills/afc-local-model/SKILL.md) in Bionic's Settings → Skills, or select it explicitly with `@`. It delegates one bounded task to AFC and reports its evidence. The skill supports the same workflow in other agents with shell access. It requires an installed `afc` binary and a configured LM Studio or Ollama server; it does not start a server or download models.
 
-Compatibility is covered by offline wire fixtures and a loopback CLI test. Qualify the user's actual model/server pair with a small exec → result → finish task before interpreting longer evaluations. Schema-constrained action generation and automatic model substitution are not part of this integration.
+Compatibility is covered by offline wire fixtures and loopback CLI tests for both runtimes. Qualify the user's actual model/server pair with a small exec → result → finish task before interpreting longer evaluations. Schema-constrained action generation and automatic model substitution are not part of this integration.

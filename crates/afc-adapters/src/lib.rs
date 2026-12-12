@@ -7,6 +7,7 @@
 //! - [`fixture`]: Deterministic, scriptable [`FixtureAdapter`] for offline tests and demos.
 //! - [`openai`]: Pure OpenAI Responses wire translation (`encode_responses_request`,
 //!   `decode_responses_response`) and fail-closed [`OpenAiResponsesAdapter`].
+//! - [`local`]: Shared local provider for LM Studio Responses and Ollama chat.
 //! - [`gemini`]: Pure Google Gemini `generateContent` wire translation (`encode_gemini_request`,
 //!   `decode_gemini_response`) and fail-closed [`GeminiGenerateContentAdapter`].
 //! - [`gateway`]: Provider-neutral HTTP gateway wire types, configurable [`SessionIdPolicy`],
@@ -21,10 +22,13 @@ pub mod gemini;
 pub mod handler;
 pub mod lease;
 pub mod lmstudio;
+pub mod local;
+pub mod ollama;
 pub mod openai;
 pub mod retry;
 pub mod reviewer;
 pub mod transport;
+mod wire;
 
 pub use exec_gateway::{
     DEFAULT_EXEC_HTTP_GRACE, EXEC_CONTRACT_VERSION, ExecGateway, ExecGatewayConfig,
@@ -52,10 +56,12 @@ pub use handler::{
     Authenticator, CallerAuthority, CharterResolver, HandlerTransport, ModelCompleter,
     ModelCompletionInput, ModelCompletionOutput, TurnHandler, TurnHandlerConfig, UsageRecorder,
 };
-pub use lmstudio::{
-    DEFAULT_LMSTUDIO_ENDPOINT, LMSTUDIO_PROVIDER_ID, LmStudioConfig, LmStudioResponsesAdapter,
-    WireTrace, decode_lmstudio_response, encode_lmstudio_request,
+pub use lmstudio::{LMSTUDIO_PROVIDER_ID, decode_lmstudio_response, encode_lmstudio_request};
+pub use local::{
+    DEFAULT_LMSTUDIO_ENDPOINT, DEFAULT_OLLAMA_ENDPOINT, LocalAdapter, LocalCapabilities,
+    LocalConfig, LocalProtocol, LocalRuntime, WireTrace,
 };
+pub use ollama::{OLLAMA_PROVIDER_ID, decode_ollama_response, encode_ollama_request};
 pub use openai::{
     DEFAULT_OPENAI_MAX_OUTPUT_TOKENS, DEFAULT_OPENAI_RESPONSES_ENDPOINT, DEFAULT_OPENAI_TIMEOUT,
     OPENAI_PROVIDER_ID, OpenAiConfig, OpenAiResponsesAdapter, OpenAiWireOptions,

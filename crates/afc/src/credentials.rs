@@ -14,7 +14,7 @@
 #[cfg(target_os = "macos")]
 use std::process::Command;
 
-use afc::SecretRedactor;
+use afc::{LocalRuntime, SecretRedactor};
 
 /// Neutral OSS default macOS Keychain service name.
 pub const DEFAULT_KEYCHAIN_SERVICE: &str = "afc";
@@ -32,7 +32,7 @@ pub const FIRST_PARTY_KEYCHAIN_ACCOUNT: &str = "windstream-api-key";
 /// Logical provider identifier for credential lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CredentialProvider {
-    Lmstudio,
+    Local(LocalRuntime),
     Openai,
     Gemini,
     Anthropic,
@@ -43,7 +43,7 @@ pub enum CredentialProvider {
 impl CredentialProvider {
     pub fn env_vars(self) -> &'static [&'static str] {
         match self {
-            Self::Lmstudio => &["LM_STUDIO_API_TOKEN"],
+            Self::Local(runtime) => runtime.token_env_vars(),
             Self::Anthropic => &["ANTHROPIC_API_KEY"],
             Self::Openai => &["OPENAI_API_KEY"],
             Self::Gemini => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
@@ -54,7 +54,7 @@ impl CredentialProvider {
 
     pub fn keychain_account(self) -> &'static str {
         match self {
-            Self::Lmstudio => "lmstudio-api-token",
+            Self::Local(_) => "local-api-token",
             Self::Anthropic => ANTHROPIC_KEYCHAIN_ACCOUNT,
             Self::Openai => OPENAI_KEYCHAIN_ACCOUNT,
             Self::Gemini => GEMINI_KEYCHAIN_ACCOUNT,
@@ -65,7 +65,7 @@ impl CredentialProvider {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Lmstudio => "lmstudio",
+            Self::Local(runtime) => runtime.as_str(),
             Self::Anthropic => "anthropic",
             Self::Openai => "openai",
             Self::Gemini => "gemini",
@@ -158,7 +158,7 @@ where
     E: Fn(&str) -> Option<String>,
     K: Fn(&str, &str) -> Result<Option<String>, String>,
 {
-    let service = if options.use_keychain && provider != CredentialProvider::Lmstudio {
+    let service = if options.use_keychain && !matches!(provider, CredentialProvider::Local(_)) {
         Some(validate_keychain_service(&options.keychain_service)?)
     } else {
         None
@@ -177,7 +177,7 @@ where
     }
 
     // Never read a cloud credential or the host Keychain for a local provider.
-    if provider == CredentialProvider::Lmstudio {
+    if matches!(provider, CredentialProvider::Local(_)) {
         return Ok(ResolvedCredential {
             secret: String::new(),
             source: CredentialSource::None,
@@ -234,7 +234,6 @@ where
 pub fn build_active_secret_redactor(active_secret: &str) -> SecretRedactor {
     let mut redactor = SecretRedactor::with_secrets([active_secret]);
     for env_name in [
-        "LM_STUDIO_API_TOKEN",
         "OPENAI_API_KEY",
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
@@ -242,7 +241,13 @@ pub fn build_active_secret_redactor(active_secret: &str) -> SecretRedactor {
         "AFC_GATEWAY_TOKEN",
         "AFC_GATEWAY_API_KEY",
         "WINDSTREAM_API_KEY",
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        LocalRuntime::ALL
+            .into_iter()
+            .flat_map(|r| r.token_env_vars().iter().copied()),
+    ) {
         if let Ok(val) = std::env::var(env_name) {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
@@ -287,20 +292,31 @@ mod tests {
 
     #[test]
     fn local_credentials_are_optional_and_never_touch_keychain_or_cloud_keys() {
-        for token in [None, Some("local-test-token"), Some("  ")] {
-            let resolved = resolve_provider_credential_with(
-                CredentialProvider::Lmstudio,
-                &CredentialOptions::default(),
-                |name| {
-                    assert_eq!(name, "LM_STUDIO_API_TOKEN");
-                    token.map(String::from)
-                },
-                |_, _| panic!("local provider must not access Keychain"),
-            )
-            .unwrap();
-            assert!(resolved.secret == token.unwrap_or_default().trim());
-            if resolved.secret.is_empty() {
-                assert_eq!(resolved.source, CredentialSource::None);
+        for (provider, var) in [
+            (
+                CredentialProvider::Local(LocalRuntime::LmStudio),
+                "LM_STUDIO_API_TOKEN",
+            ),
+            (
+                CredentialProvider::Local(LocalRuntime::Ollama),
+                "OLLAMA_API_TOKEN",
+            ),
+        ] {
+            for token in [None, Some("local-test-token"), Some("  ")] {
+                let resolved = resolve_provider_credential_with(
+                    provider,
+                    &CredentialOptions::default(),
+                    |name| {
+                        assert_eq!(name, var);
+                        token.map(String::from)
+                    },
+                    |_, _| panic!("local provider must not access Keychain"),
+                )
+                .unwrap();
+                assert!(resolved.secret == token.unwrap_or_default().trim());
+                if resolved.secret.is_empty() {
+                    assert_eq!(resolved.source, CredentialSource::None);
+                }
             }
         }
     }
