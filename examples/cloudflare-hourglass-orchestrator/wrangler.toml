@@ -1,0 +1,46 @@
+name = "afc-hourglass-orchestrator"
+main = "src/worker.ts"
+compatibility_date = "2025-10-01"
+
+# Configure secrets before production deploy:
+#   wrangler secret put GATEWAY_API_KEY
+#   wrangler secret put OPENAI_API_KEY
+#   wrangler secret put ANTHROPIC_API_KEY
+#   wrangler secret put GEMINI_API_KEY
+# Optional:
+#   wrangler secret put HOURGLASS_BRIDGE_API_KEY
+
+[vars]
+DEFAULT_SCOUT_PROVIDER = "gemini"
+DEFAULT_SCOUT_MODEL = "gemini-4-neon"
+DEFAULT_BUILDER_PROVIDER = "gemini"
+DEFAULT_BUILDER_MODEL = "gemini-4-neon"
+DEFAULT_REVIEWER_PROVIDER = "anthropic"
+DEFAULT_REVIEWER_MODEL = "claude-sonnet-5-5"
+
+[[durable_objects.bindings]]
+name = "JOB_LEDGER"
+class_name = "JobLedgerDO"
+
+[[durable_objects.bindings]]
+name = "SANDBOX_CONTAINER"
+class_name = "SandboxContainer"
+
+[[containers]]
+class_name = "SandboxContainer"
+image = "./Dockerfile"
+instance_type = "standard-1"
+max_instances = 5
+
+[[workflows]]
+name = "autonomous-coding-workflow"
+binding = "CODING_WORKFLOW"
+class_name = "AutonomousCodingWorkflow"
+
+[[r2_buckets]]
+binding = "ARTIFACTS"
+bucket_name = "afc-hourglass-artifacts"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["JobLedgerDO", "SandboxContainer"]
