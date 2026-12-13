@@ -684,7 +684,7 @@ async fn run_live(
     json_output: bool,
     quiet: bool,
     task: String,
-) -> Result<(), String> {
+) -> Result<RunStatus, String> {
     let model = model.trim().to_string();
     if model.is_empty() {
         return Err("--model must be a non-empty model identifier".to_string());
@@ -1454,7 +1454,7 @@ async fn run_live(
         );
     }
 
-    Ok(())
+    Ok(state.status)
 }
 
 fn build_env_secret_redactor() -> SecretRedactor {
@@ -2471,7 +2471,7 @@ async fn main() -> ExitCode {
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
             });
-            run_live(
+            match run_live(
                 provider,
                 wire_model,
                 resolved_effort,
@@ -2513,6 +2513,12 @@ async fn main() -> ExitCode {
                 task,
             )
             .await
+            {
+                Ok(RunStatus::Completed) => Ok(()),
+                // The terminal state was already printed in the requested format.
+                Ok(_) => return ExitCode::FAILURE,
+                Err(err) => Err(err),
+            }
         }
         Commands::Board { action } => run_board(action).await,
         Commands::Demo {
