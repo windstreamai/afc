@@ -5,8 +5,8 @@ use afc_adapters::{
     TransportError, WireTrace, decode_lmstudio_response, encode_lmstudio_request,
 };
 use afc_core::{
-    AfcError, ModelClient, PromptChannels, ReasoningEffort, Role, SecretRedactor, StopReason,
-    ToolChoicePolicy, TurnItem, TurnRequest,
+    AfcError, CodeToolCall, ModelClient, PromptChannels, ReasoningEffort, Role, SecretRedactor,
+    StopReason, ToolChoicePolicy, TurnItem, TurnRequest,
 };
 use serde_json::{Value, json};
 
@@ -90,16 +90,46 @@ fn local_wire_preserves_channels_model_and_required_tools_without_openai_reasoni
             .iter()
             .any(|i| i["type"] == "reasoning")
     );
-    req.tool_choice = Some(ToolChoicePolicy::FinishOnly);
-    assert_eq!(
-        encode_lmstudio_request(&req, 1024).unwrap()["tool_choice"]["name"],
-        "finish"
-    );
     req.reasoning_effort = Some(ReasoningEffort::High);
     assert!(matches!(
         encode_lmstudio_request(&req, 1024),
         Err(AfcError::UnsupportedReasoningEffort { .. })
     ));
+}
+
+#[test]
+fn finish_only_requires_the_single_finish_tool_with_a_string_choice() {
+    let mut req = request();
+    req.tool_choice = Some(ToolChoicePolicy::Any);
+    let normal = encode_lmstudio_request(&req, 1024).unwrap();
+    assert_eq!(normal["tool_choice"], "required");
+    assert_eq!(normal["tools"][0]["name"], "exec");
+    assert_eq!(normal["tools"][1]["name"], "finish");
+
+    req.items.push(TurnItem::ToolCall {
+        call_id: "exec-1".into(),
+        tool: CodeToolCall::Exec {
+            command: "cat probe.txt".into(),
+            timeout_secs: None,
+        },
+    });
+    let observation = json!({"exit_code": 0, "output": "probe"});
+    req.items.push(TurnItem::ToolResult {
+        call_id: "exec-1".into(),
+        output: observation.clone(),
+    });
+    req.tool_choice = Some(ToolChoicePolicy::FinishOnly);
+    let last = encode_lmstudio_request(&req, 1024).unwrap();
+    assert_eq!(last["tool_choice"], "required");
+    assert_eq!(last["tools"], json!([normal["tools"][1]]));
+    assert_eq!(last["parallel_tool_calls"], false);
+    let history = last["input"].as_array().unwrap();
+    assert_eq!(history[history.len() - 2]["name"], "exec");
+    let result = history.last().unwrap();
+    assert_eq!(result["type"], "function_call_output");
+    assert_eq!(result["call_id"], "exec-1");
+    let output: Value = serde_json::from_str(result["output"].as_str().unwrap()).unwrap();
+    assert_eq!(output, observation);
 }
 
 #[test]

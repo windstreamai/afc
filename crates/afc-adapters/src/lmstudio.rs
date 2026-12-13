@@ -14,6 +14,7 @@ const DIALECT: ResponsesDialect = ResponsesDialect {
     provider: LMSTUDIO_PROVIDER_ID,
     label: "LM Studio",
     encrypted_reasoning: false,
+    named_tool_choice: false,
 };
 
 /// Preserve all three channels and validate history before omitting opaque state.
