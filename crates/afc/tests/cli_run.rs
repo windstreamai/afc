@@ -803,6 +803,58 @@ fn spawn_local_http_server(
 }
 
 #[test]
+fn cli_run_incomplete_outcomes_keep_the_summary_and_exit_unsuccessfully() {
+    let workspace = tempfile::tempdir().unwrap();
+    for (flags, status) in [
+        (vec!["--json"], "denied"),
+        (vec!["--yes", "--quiet"], "limit_reached"),
+    ] {
+        let turn = serde_json::json!({
+            "id": "resp_1",
+            "model": "stub-model",
+            "status": "completed",
+            "output": [{
+                "type": "function_call",
+                "call_id": "call_1",
+                "name": "exec",
+                "arguments": r#"{"command":"echo fixture"}"#
+            }],
+            "usage": { "input_tokens": 10, "output_tokens": 5 }
+        });
+        let (base, _, handle) = spawn_local_http_server(vec![("200 OK".into(), turn.to_string())]);
+        let out = run_env_cmd()
+            .current_dir(workspace.path())
+            .env("OPENAI_API_KEY", "synthetic-key")
+            .args([
+                "run",
+                "--no-keychain",
+                "--provider",
+                "openai",
+                "--model",
+                "stub-model",
+                "--endpoint",
+                &format!("{base}/v1/responses"),
+                "--max-steps",
+                "1",
+            ])
+            .args(flags)
+            .arg("test incomplete run")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run afc");
+        handle.join().unwrap();
+        if status == "denied" {
+            let state: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(state["status"], status);
+        } else {
+            let summary = String::from_utf8_lossy(&out.stdout);
+            assert_three_lines(&summary, ["status: LimitReached", "error:  ", "steps:  "]);
+        }
+        assert_eq!(out.status.code(), Some(1), "{status}");
+    }
+}
+
+#[test]
 fn cli_run_exec_cmd_and_exec_endpoint_work_end_to_end_offline() {
     let openai_exec_turn = serde_json::json!({
         "id": "resp_1",

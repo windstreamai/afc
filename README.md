@@ -95,7 +95,7 @@ verified: cargo test passed (42 passed, 0 failed).
 files:    src/parser.rs, tests/parser_tests.rs
 ```
 
-> **Note:** Interactive approval (`[Y/n/a]`) still prompts under `-q` unless `-y`/`--yes` is passed. Pre-run configuration or transport errors still report to `stderr` with a non-zero exit code.
+> **Note:** Interactive approval (`[Y/n/a]`) still prompts under `-q` unless `-y`/`--yes` is passed. `afc run` exits zero only for a completed task. A denied command or an exhausted step budget keeps the requested summary or JSON output and exits 1. Configuration and transport errors still report to `stderr` with a non-zero exit code.
 
 ### 2. Enforced read-only code review (`--read-only`)
 
