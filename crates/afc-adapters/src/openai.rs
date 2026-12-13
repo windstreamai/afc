@@ -113,12 +113,14 @@ pub(crate) struct ResponsesDialect {
     pub provider: &'static str,
     pub label: &'static str,
     pub encrypted_reasoning: bool,
+    pub named_tool_choice: bool,
 }
 
 const OPENAI: ResponsesDialect = ResponsesDialect {
     provider: OPENAI_PROVIDER_ID,
     label: "OpenAI",
     encrypted_reasoning: true,
+    named_tool_choice: true,
 };
 
 /// Translates a provider-neutral [`TurnRequest`] into an OpenAI Responses API JSON body.
@@ -197,12 +199,18 @@ pub(crate) fn encode_with_dialect(
         }
     }
 
-    let tool_choice = match request.tool_choice {
-        Some(ToolChoicePolicy::FinishOnly) => json!({
-            "type": "function",
-            "name": FINISH_TOOL_NAME,
-        }),
-        None | Some(ToolChoicePolicy::Any) => json!("required"),
+    // LM Studio accepts only string choices. Limit the available functions
+    // on the final turn while retaining earlier exec calls in the input.
+    let finish_only = request.tool_choice == Some(ToolChoicePolicy::FinishOnly);
+    let tools = if finish_only && !dialect.named_tool_choice {
+        vec![finish_tool_json_schema()]
+    } else {
+        vec![exec_tool_json_schema(), finish_tool_json_schema()]
+    };
+    let tool_choice = if finish_only && dialect.named_tool_choice {
+        json!({"type": "function", "name": FINISH_TOOL_NAME})
+    } else {
+        json!("required")
     };
 
     let mut body = json!({
@@ -212,7 +220,7 @@ pub(crate) fn encode_with_dialect(
         "store": false,
         "stream": false,
         "max_output_tokens": max_output_tokens,
-        "tools": [exec_tool_json_schema(), finish_tool_json_schema()],
+        "tools": tools,
         "tool_choice": tool_choice,
         "parallel_tool_calls": false,
     });
