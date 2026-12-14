@@ -95,6 +95,14 @@ fn local_wire_preserves_channels_model_and_required_tools_without_openai_reasoni
         encode_lmstudio_request(&req, 1024),
         Err(AfcError::UnsupportedReasoningEffort { .. })
     ));
+    req.reasoning_effort = Some(ReasoningEffort::XHigh);
+    assert!(matches!(
+        encode_lmstudio_request(&req, 1024),
+        Err(AfcError::UnsupportedReasoningEffort {
+            effort: ReasoningEffort::XHigh,
+            ..
+        })
+    ));
 }
 
 #[test]

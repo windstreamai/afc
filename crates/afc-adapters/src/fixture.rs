@@ -134,11 +134,7 @@ impl FixtureAdapter {
             adapter_name: "fixture".to_string(),
             turns: Mutex::new(turns.into_iter().collect()),
             recorded: Mutex::new(Vec::new()),
-            supported_efforts: Some(vec![
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-            ]),
+            supported_efforts: Some(ReasoningEffort::ALL.to_vec()),
             max_request_bytes: None,
             default_charter_receipt: None,
             fail_closed_response_checks: false,

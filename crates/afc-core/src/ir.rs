@@ -23,15 +23,21 @@ pub enum ReasoningEffort {
     Low,
     Medium,
     High,
+    #[serde(rename = "xhigh")]
+    XHigh,
 }
 
 impl ReasoningEffort {
-    /// Returns the canonical lowercase string form (`"low"`, `"medium"`, `"high"`).
+    /// All canonical reasoning effort variants in ascending depth order.
+    pub const ALL: [Self; 4] = [Self::Low, Self::Medium, Self::High, Self::XHigh];
+
+    /// Returns the canonical lowercase string form (`"low"`, `"medium"`, `"high"`, `"xhigh"`).
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+            Self::XHigh => "xhigh",
         }
     }
 }
@@ -50,8 +56,9 @@ impl FromStr for ReasoningEffort {
             "low" => Ok(Self::Low),
             "medium" => Ok(Self::Medium),
             "high" => Ok(Self::High),
+            "xhigh" => Ok(Self::XHigh),
             other => Err(AfcError::InvalidProtocol(format!(
-                "invalid reasoning effort '{other}'; expected low, medium, or high"
+                "invalid reasoning effort '{other}'; expected low, medium, high, or xhigh"
             ))),
         }
     }

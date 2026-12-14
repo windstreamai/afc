@@ -293,6 +293,30 @@ fn configuration_fails_closed() {
         );
         assert!(transport.requests.lock().unwrap().is_empty());
     }
+
+    // Pre-4.7 Anthropic and legacy OpenAI reviewer configs reject xhigh fail-closed before network.
+    let mut bad_anth = ModelReviewerConfig::new(
+        ReviewerProvider::Anthropic,
+        "claude-sonnet-4-6",
+        "synthetic",
+    );
+    bad_anth.effort = Some(ReasoningEffort::XHigh);
+    assert!(matches!(
+        ModelCommandReviewer::with_transport(
+            bad_anth,
+            charter(),
+            "/workspace",
+            SecretRedactor::new(),
+            Arc::new(Script {
+                requests: Mutex::new(vec![]),
+                outcomes: Mutex::new(VecDeque::new()),
+            }),
+        ),
+        Err(afc_core::AfcError::UnsupportedReasoningEffort {
+            effort: ReasoningEffort::XHigh,
+            ..
+        })
+    ));
 }
 
 #[tokio::test]

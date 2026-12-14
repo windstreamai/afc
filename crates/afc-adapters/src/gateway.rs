@@ -355,11 +355,7 @@ impl GatewayConfig {
             max_request_bytes: DEFAULT_GATEWAY_MAX_REQUEST_BYTES,
             timeout: DEFAULT_GATEWAY_TIMEOUT,
             authority_mode: CharterAuthorityMode::ServerResolved,
-            supported_efforts: vec![
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-            ],
+            supported_efforts: ReasoningEffort::ALL.to_vec(),
             require_charter_sha256: true,
             extra_headers: BTreeMap::new(),
             response_alert_header: None,

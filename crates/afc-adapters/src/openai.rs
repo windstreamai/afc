@@ -39,11 +39,7 @@ impl Default for OpenAiWireOptions {
     fn default() -> Self {
         Self {
             default_max_output_tokens: DEFAULT_OPENAI_MAX_OUTPUT_TOKENS,
-            supported_efforts: vec![
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-            ],
+            supported_efforts: ReasoningEffort::ALL.to_vec(),
         }
     }
 }
@@ -68,11 +64,7 @@ impl OpenAiConfig {
             api_key: api_key.into(),
             default_max_output_tokens: DEFAULT_OPENAI_MAX_OUTPUT_TOKENS,
             timeout: DEFAULT_OPENAI_TIMEOUT,
-            supported_efforts: vec![
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-            ],
+            supported_efforts: ReasoningEffort::ALL.to_vec(),
         }
     }
 
@@ -138,6 +130,28 @@ pub fn encode_responses_request(
     encode_with_dialect(request, options, &OPENAI)
 }
 
+pub(crate) fn model_supports_effort(model: &str, effort: ReasoningEffort) -> bool {
+    if effort != ReasoningEffort::XHigh {
+        return true;
+    }
+    let m = model.trim().to_ascii_lowercase();
+    let bare = m.strip_prefix("openai/").unwrap_or(&m);
+    // Reject models known to predate `xhigh` (`gpt-3*`, `gpt-4*`, `o1`/`o3`/`o4`, and early
+    // `gpt-5` / `gpt-5.1` variants other than `gpt-5.1-codex-max`).
+    !(bare.starts_with("gpt-4")
+        || bare.starts_with("gpt-3")
+        || bare == "o1"
+        || bare.starts_with("o1-")
+        || bare == "o3"
+        || bare.starts_with("o3-")
+        || bare == "o4"
+        || bare.starts_with("o4-")
+        || bare == "gpt-5"
+        || bare.starts_with("gpt-5-")
+        || ((bare == "gpt-5.1" || bare.starts_with("gpt-5.1-"))
+            && !bare.starts_with("gpt-5.1-codex-max")))
+}
+
 pub(crate) fn encode_with_dialect(
     request: &TurnRequest,
     options: &OpenAiWireOptions,
@@ -145,17 +159,28 @@ pub(crate) fn encode_with_dialect(
 ) -> AfcResult<Value> {
     validate_turn_request(request)?;
 
-    if let Some(effort) = request.reasoning_effort
-        && !options.supported_efforts.contains(&effort)
-    {
-        return Err(AfcError::UnsupportedReasoningEffort {
-            effort,
-            adapter: dialect.provider.into(),
-            reason: format!(
-                "configured {} adapter does not support this reasoning effort",
-                dialect.label
-            ),
-        });
+    if let Some(effort) = request.reasoning_effort {
+        if !options.supported_efforts.contains(&effort) {
+            return Err(AfcError::UnsupportedReasoningEffort {
+                effort,
+                adapter: dialect.provider.into(),
+                reason: format!(
+                    "configured {} adapter does not support this reasoning effort",
+                    dialect.label
+                ),
+            });
+        }
+        if dialect.provider == OPENAI_PROVIDER_ID && !model_supports_effort(&request.model, effort)
+        {
+            return Err(AfcError::UnsupportedReasoningEffort {
+                effort,
+                adapter: dialect.provider.into(),
+                reason: format!(
+                    "OpenAI model '{}' does not support '{}' reasoning effort",
+                    request.model, effort
+                ),
+            });
+        }
     }
 
     let max_output_tokens = request
@@ -630,6 +655,16 @@ impl ModelClient for OpenAiResponsesAdapter {
         if !response.is_success() {
             let status = response.status;
             let detail = extract_error_message(&response.body);
+            if status == 400
+                && let Some(effort) = request.reasoning_effort
+                && is_unsupported_reasoning_effort_error(&response.body)
+            {
+                return Err(AfcError::UnsupportedReasoningEffort {
+                    effort,
+                    adapter: OPENAI_PROVIDER_ID.to_string(),
+                    reason: detail,
+                });
+            }
             return Err(match status {
                 401 | 403 => AfcError::Unauthorized(format!(
                     "OpenAI Responses authentication failed (HTTP {status}): {detail}"
@@ -664,6 +699,20 @@ fn map_transport_error(err: TransportError) -> AfcError {
             AfcError::Transport { retryable, message }
         }
     }
+}
+
+fn is_unsupported_reasoning_effort_error(body: &[u8]) -> bool {
+    let Ok(val) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    let Some(err) = val.get("error") else {
+        return false;
+    };
+    let code = err.get("code").and_then(Value::as_str).unwrap_or_default();
+    let param = err.get("param").and_then(Value::as_str).unwrap_or_default();
+    code == "unsupported_reasoning_effort"
+        || param == "reasoning.effort"
+        || (code == "unsupported_value" && param == "reasoning")
 }
 
 fn extract_error_message(body: &[u8]) -> String {

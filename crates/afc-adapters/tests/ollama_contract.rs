@@ -52,6 +52,14 @@ fn native_encoding_preserves_channels_and_limits_tools() {
         encode_ollama_request(&req, 20),
         Err(AfcError::UnsupportedReasoningEffort { .. })
     ));
+    req.reasoning_effort = Some(ReasoningEffort::XHigh);
+    assert!(matches!(
+        encode_ollama_request(&req, 20),
+        Err(AfcError::UnsupportedReasoningEffort {
+            effort: ReasoningEffort::XHigh,
+            ..
+        })
+    ));
 }
 
 #[test]

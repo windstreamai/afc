@@ -543,4 +543,27 @@ async fn gemini_adapter_uses_header_auth_never_query_param_and_enforces_fail_clo
             ..
         }
     ));
+
+    // `XHigh` maps to Gemini 4 thinkingLevel = "XHIGH" and fails closed when unsupported.
+    let xhigh_req = sample_gemini_request("gemini-4-neon", None, Some(ReasoningEffort::XHigh));
+    let xhigh_body = encode_gemini_request(&xhigh_req, &GeminiWireOptions::default()).unwrap();
+    assert_eq!(
+        xhigh_body["generationConfig"]["thinkingConfig"],
+        json!({
+            "includeThoughts": true,
+            "thinkingLevel": "XHIGH"
+        })
+    );
+    let no_xhigh_opts = GeminiWireOptions::default().with_supported_efforts(vec![
+        ReasoningEffort::Low,
+        ReasoningEffort::Medium,
+        ReasoningEffort::High,
+    ]);
+    assert!(matches!(
+        encode_gemini_request(&xhigh_req, &no_xhigh_opts),
+        Err(AfcError::UnsupportedReasoningEffort {
+            effort: ReasoningEffort::XHigh,
+            ..
+        })
+    ));
 }

@@ -230,7 +230,7 @@ security add-generic-password -U -s afc -a anthropic-api-key -w
 
 With `WINDSTREAM_API_KEY` (or a self-hosted `AFC_GATEWAY_URL` + `AFC_GATEWAY_TOKEN`), `afc run` unlocks on-demand frontier models and `--sandbox` cloud microVMs (`/v1/exec/leases`, optional `--sandbox-provider <PROVIDER>`) with live per-turn spend telemetry (`[step N] metered: ...`) and an Ed25519-signed `Settlement` summary across model and sandbox execution. Run `afc account` (`GET /v1/account`) at any time to view available balance, multi-surface throughput across runs and sandboxes, and recent activity.
 
-**Cloud and gateway model slugs:** `-m <[provider/]model[-low|-medium|-high|-none]>` falls back to `AFC_MODEL` (and optional `AFC_PROVIDER` for custom bare model names). Trailing `-low`, `-medium`, `-high`, or `-none` sets reasoning effort (defaulting to `medium` when omitted; pass `--effort` to override explicitly). Ambiguous bare model names fail closed without guessing or substituting.
+**Cloud and gateway model slugs:** `-m <[provider/]model[-low|-medium|-high|-xhigh|-none]>` falls back to `AFC_MODEL` (and optional `AFC_PROVIDER` for custom bare model names). Trailing `-low`, `-medium`, `-high`, `-xhigh`, or `-none` sets reasoning effort (defaulting to `medium` when omitted; pass `--effort` to override explicitly). Ambiguous bare model names fail closed without guessing or substituting.
 
 ---
 
@@ -249,10 +249,10 @@ With `WINDSTREAM_API_KEY` (or a self-hosted `AFC_GATEWAY_URL` + `AFC_GATEWAY_TOK
 
 | Flag | Default | Description |
 |---|---|---|
-| `-m, --model <SLUG>` | `AFC_MODEL` | Model slug `[provider/]model[-low\|-medium\|-high\|-none]`; `local/<runtime>/<id>` preserves the exact ID and suffix |
+| `-m, --model <SLUG>` | `AFC_MODEL` | Model slug `[provider/]model[-low\|-medium\|-high\|-xhigh\|-none]`; `local/<runtime>/<id>` preserves the exact ID and suffix |
 | `--provider <PROVIDER>` | `AFC_PROVIDER` | Explicit provider, including `local` |
 | `--runtime <lmstudio\|ollama>` | `AFC_LOCAL_RUNTIME` | Runtime for `local/<id>` or `--provider local`. Conflicting explicit runtime choices fail |
-| `--effort <low\|medium\|high\|none>` | `medium` (or slug suffix); unset for local runs | Explicit reasoning effort override; both local runtimes currently accept only `none` |
+| `--effort <low\|medium\|high\|xhigh\|none>` | `medium` (or slug suffix); unset for local runs | Explicit reasoning effort override; both local runtimes currently accept only `none` |
 | `-C, --cwd <DIR>` | `.` | Workspace root for command execution and ancestor `AGENTS.md` loading |
 | `-y, --yes` | `false` | Auto-approve `exec` commands (skips `[Y/n/a]` prompt) |
 | `-q, --quiet` | `false` | Silence progress; print strictly 3 redacted lines (conflicts with `--json`) |

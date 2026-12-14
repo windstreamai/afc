@@ -435,6 +435,58 @@ async fn openai_adapter_offline_http_roundtrip_and_effort_fail_closed() {
         .await
         .expect_err("unsupported effort must fail closed");
     assert!(matches!(err, AfcError::UnsupportedReasoningEffort { .. }));
+
+    // `xhigh` encodes cleanly on supported OpenAI models and fails closed on pre-xhigh models or API 400.
+    for supported_model in ["gpt-6-astra", "gpt-6.1-sol", "gpt-5.2", "gpt-5.1-codex-max"] {
+        let req_xhigh = sample_request(supported_model, None, Some(ReasoningEffort::XHigh));
+        let encoded_xhigh =
+            encode_responses_request(&req_xhigh, &OpenAiWireOptions::default()).unwrap();
+        assert_eq!(encoded_xhigh["reasoning"]["effort"], "xhigh");
+    }
+    for unsupported_model in ["gpt-5-mini", "gpt-5", "gpt-5.1", "o3", "o4-mini", "gpt-4o"] {
+        let req_xhigh = sample_request(unsupported_model, None, Some(ReasoningEffort::XHigh));
+        assert!(
+            matches!(
+                encode_responses_request(&req_xhigh, &OpenAiWireOptions::default()),
+                Err(AfcError::UnsupportedReasoningEffort {
+                    effort: ReasoningEffort::XHigh,
+                    ..
+                })
+            ),
+            "expected '{unsupported_model}' to reject xhigh"
+        );
+    }
+    let upstream_effort_err = HttpResponse::json(
+        400,
+        &json!({
+            "error": {
+                "message": "Unsupported value: 'xhigh' is not supported",
+                "type": "invalid_request_error",
+                "param": "reasoning.effort",
+                "code": "unsupported_value"
+            }
+        }),
+    );
+    let err_adapter = OpenAiResponsesAdapter::with_transport(
+        OpenAiConfig::new("test-key").with_endpoint("http://127.0.0.1:9999/v1/responses"),
+        Arc::new(MockHttpTransport::returning(upstream_effort_err)),
+    )
+    .unwrap();
+    let wire_err = err_adapter
+        .query(&sample_request(
+            "gpt-future",
+            None,
+            Some(ReasoningEffort::XHigh),
+        ))
+        .await
+        .expect_err("upstream HTTP 400 reasoning.effort must map to UnsupportedReasoningEffort");
+    assert!(matches!(
+        wire_err,
+        AfcError::UnsupportedReasoningEffort {
+            effort: ReasoningEffort::XHigh,
+            ..
+        }
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -639,6 +691,7 @@ async fn gateway_handler_roundtrip_proves_three_channel_zero_duplication_and_rec
             ReasoningEffort::Low,
             ReasoningEffort::Medium,
             ReasoningEffort::High,
+            ReasoningEffort::XHigh,
         ],
         |input| {
             Ok(ModelCompletionOutput {
@@ -682,7 +735,7 @@ async fn gateway_handler_roundtrip_proves_three_channel_zero_duplication_and_rec
     );
 
     // Server-resolved mode: client omits charter channel so server injects authoritative charter once.
-    let req = sample_request("model-alpha", None, Some(ReasoningEffort::High));
+    let req = sample_request("model-alpha", None, Some(ReasoningEffort::XHigh));
     assert!(client.context_fits(&req));
 
     let resp = client
@@ -707,7 +760,7 @@ async fn gateway_handler_roundtrip_proves_three_channel_zero_duplication_and_rec
     let inputs = completer.captured_inputs();
     assert_eq!(inputs.len(), 1);
     let captured = &inputs[0];
-    assert_eq!(captured.reasoning_effort, Some(ReasoningEffort::High));
+    assert_eq!(captured.reasoning_effort, Some(ReasoningEffort::XHigh));
     assert_eq!(
         captured.channels.charter.as_deref(),
         Some(expected_canonical.as_str())
@@ -823,19 +876,18 @@ async fn gateway_handler_effort_fail_closed_both_client_and_server() {
     );
 
     // Server does not support High -> returns HTTP 400 unsupported_reasoning_effort -> AfcError::UnsupportedReasoningEffort
-    let req_high = sample_request("model-alpha", None, Some(ReasoningEffort::High));
-    let err = client
-        .query(&req_high)
-        .await
-        .expect_err("server must fail closed on unsupported effort");
-    assert!(matches!(
-        err,
-        AfcError::UnsupportedReasoningEffort {
-            effort: ReasoningEffort::High,
-            ..
-        }
-    ));
-    assert_eq!(counting.count(), 1);
+    for unsupported in [ReasoningEffort::High, ReasoningEffort::XHigh] {
+        let req_bad = sample_request("model-alpha", None, Some(unsupported));
+        let err = client
+            .query(&req_bad)
+            .await
+            .expect_err("server must fail closed on unsupported effort");
+        assert!(matches!(
+            err,
+            AfcError::UnsupportedReasoningEffort { effort, .. } if effort == unsupported
+        ));
+    }
+    assert_eq!(counting.count(), 2);
     assert_eq!(completer.captured_inputs().len(), 0);
 
     // Client configured without reasoning effort support fails before transport.
@@ -849,6 +901,7 @@ async fn gateway_handler_effort_fail_closed_both_client_and_server() {
     .without_reasoning_effort_support();
     let client_no_effort = GatewayAdapter::with_transport(cfg, counting.clone()).unwrap();
     let before = counting.count();
+    let req_high = sample_request("model-alpha", None, Some(ReasoningEffort::High));
     let err = client_no_effort
         .query(&req_high)
         .await

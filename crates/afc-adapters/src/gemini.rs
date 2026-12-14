@@ -17,7 +17,7 @@
 //! - Preserves Gemini `thought` and `thoughtSignature` metadata in [`TurnItem::OpaqueReasoning`]
 //!   with `provider = "gemini"` and replays it faithfully on subsequent turns.
 //! - Maps [`ReasoningEffort`] explicitly via `generationConfig.thinkingConfig.thinkingLevel`
-//!   (`"LOW"` / `"MEDIUM"` / `"HIGH"`) when enabled, and fails closed with
+//!   (`"LOW"` / `"MEDIUM"` / `"HIGH"` / `"XHIGH"`) when enabled, and fails closed with
 //!   [`AfcError::UnsupportedReasoningEffort`] when the adapter/options declare effort unsupported.
 
 use std::collections::HashMap;
@@ -140,11 +140,7 @@ impl Default for GeminiWireOptions {
     fn default() -> Self {
         Self {
             default_max_output_tokens: DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
-            supported_efforts: vec![
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-            ],
+            supported_efforts: ReasoningEffort::ALL.to_vec(),
             strict_model_version: false,
         }
     }
@@ -188,11 +184,7 @@ impl GeminiConfig {
             api_key: api_key.into(),
             default_max_output_tokens: DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
             timeout: DEFAULT_GEMINI_TIMEOUT,
-            supported_efforts: vec![
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-            ],
+            supported_efforts: ReasoningEffort::ALL.to_vec(),
             strict_model_version: false,
         }
     }
@@ -249,7 +241,7 @@ impl GeminiConfig {
 ///   one blob, never duplicated, and never demoted into user `contents`.
 ///
 /// Reasoning effort:
-/// - Maps `Low` -> `"LOW"`, `Medium` -> `"MEDIUM"`, `High` -> `"HIGH"` inside
+/// - Maps `Low` -> `"LOW"`, `Medium` -> `"MEDIUM"`, `High` -> `"HIGH"`, `XHigh` -> `"XHIGH"` inside
 ///   `generationConfig.thinkingConfig = { includeThoughts: true, thinkingLevel: ... }` when the
 ///   effort is listed in `options.supported_efforts`.
 /// - Fails closed with [`AfcError::UnsupportedReasoningEffort`] when the requested effort is not
@@ -302,6 +294,7 @@ pub fn encode_gemini_request(
             ReasoningEffort::Low => "LOW",
             ReasoningEffort::Medium => "MEDIUM",
             ReasoningEffort::High => "HIGH",
+            ReasoningEffort::XHigh => "XHIGH",
         };
         generation_config.insert(
             "thinkingConfig".to_string(),

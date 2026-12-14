@@ -24,11 +24,7 @@ impl Default for AnthropicWireOptions {
     fn default() -> Self {
         Self {
             default_max_output_tokens: DEFAULT_ANTHROPIC_MAX_OUTPUT_TOKENS,
-            supported_efforts: vec![
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-            ],
+            supported_efforts: ReasoningEffort::ALL.to_vec(),
             strict_model_version: false,
         }
     }
@@ -55,11 +51,7 @@ impl AnthropicConfig {
             default_max_output_tokens: DEFAULT_ANTHROPIC_MAX_OUTPUT_TOKENS,
             timeout: DEFAULT_ANTHROPIC_TIMEOUT,
             strict_model_version: false,
-            supported_efforts: vec![
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-            ],
+            supported_efforts: ReasoningEffort::ALL.to_vec(),
         }
     }
 
@@ -102,10 +94,31 @@ impl AnthropicConfig {
     }
 }
 
+pub(crate) fn model_uses_legacy_budget_thinking(model: &str) -> bool {
+    let lower = model.to_ascii_lowercase();
+    lower.starts_with("claude-3-")
+        || lower.contains("-4-5")
+        || lower.contains("-4.5")
+        || lower.contains("-4-1")
+        || lower.contains("-4.1")
+        || lower.contains("-4-0")
+        || lower.contains("-4.0")
+}
+
+pub(crate) fn model_supports_effort(model: &str, effort: ReasoningEffort) -> bool {
+    if effort != ReasoningEffort::XHigh {
+        return true;
+    }
+    let lower = model.to_ascii_lowercase();
+    let is_4_6 = lower.contains("-4-6") || lower.contains("-4.6");
+    !model_uses_legacy_budget_thinking(model) && !is_4_6
+}
+
 /// Apply the Messages API extended-thinking/tool-choice compatibility rule.
 ///
-/// Modern Claude models (4.6+, 5.x, and default) use adaptive thinking with
-/// `output_config.effort`; legacy 3.x/4.0/4.1/4.5 models use `enabled` + `budget_tokens`.
+/// Modern Claude models (4.7+, 5.x, and default) support `xhigh` via adaptive thinking
+/// with `output_config.effort`; 4.6 adaptive models reject `xhigh`; legacy
+/// 3.x/4.0/4.1/4.5 models use `enabled` + `budget_tokens` and also reject `xhigh`.
 pub(crate) fn apply_thinking(
     body: &mut Value,
     effort: Option<ReasoningEffort>,
@@ -120,15 +133,21 @@ pub(crate) fn apply_thinking(
             });
         }
         let model = body["model"].as_str().unwrap_or_default();
-        let legacy_budget_thinking = model.starts_with("claude-3-")
-            || model.contains("-4-5")
-            || model.contains("-4-1")
-            || model.contains("-4-0");
-        if legacy_budget_thinking {
+        if !model_supports_effort(model, effort) {
+            return Err(AfcError::UnsupportedReasoningEffort {
+                effort,
+                adapter: ANTHROPIC_PROVIDER_ID.into(),
+                reason: format!(
+                    "Anthropic model '{model}' does not support '{effort}' reasoning effort"
+                ),
+            });
+        }
+        if model_uses_legacy_budget_thinking(model) {
             let budget = match effort {
                 ReasoningEffort::Low => 1024u32,
                 ReasoningEffort::Medium => 4096,
                 ReasoningEffort::High => 8192,
+                ReasoningEffort::XHigh => unreachable!("rejected by model_supports_effort"),
             };
             body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
             body["max_tokens"] = json!(
