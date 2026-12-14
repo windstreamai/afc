@@ -2941,15 +2941,8 @@ fn format_settlement_lines(
     lines
 }
 
-fn format_account_quiet_summary(payload: &serde_json::Value, redactor: &SecretRedactor) -> String {
-    let scrub = |s: &str| {
-        redactor
-            .redact(s)
-            .replace("\r\n", " ")
-            .replace(['\n', '\r'], " ")
-            .trim()
-            .to_string()
-    };
+fn format_balance_quiet_summary(payload: &serde_json::Value, redactor: &SecretRedactor) -> String {
+    let scrub = |s: &str| scrub_terminal_line(&redactor.redact(s));
     let org_name = payload
         .get("standing")
         .and_then(|s| {
@@ -2991,7 +2984,7 @@ fn format_account_quiet_summary(payload: &serde_json::Value, redactor: &SecretRe
     )
 }
 
-fn format_account_summary(payload: &serde_json::Value, redactor: &SecretRedactor) -> String {
+fn format_balance_summary(payload: &serde_json::Value, redactor: &SecretRedactor) -> String {
     let scrub = |s: &str| scrub_terminal_line(&redactor.redact(s));
     let mut out = Vec::new();
     out.push("AFC Account".to_string());
@@ -3279,9 +3272,9 @@ async fn run_account(
             .map_err(|err| format!("failed to serialize account JSON: {err}"))?;
         println!("{}", redactor.redact(&out));
     } else if quiet {
-        println!("{}", format_account_quiet_summary(&payload, &redactor));
+        println!("{}", format_balance_quiet_summary(&payload, &redactor));
     } else {
-        println!("{}", format_account_summary(&payload, &redactor));
+        println!("{}", format_balance_summary(&payload, &redactor));
     }
     Ok(())
 }
