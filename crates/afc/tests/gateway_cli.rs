@@ -55,7 +55,7 @@ async fn afc_run_gateway_provider_executes_server_resolved_turns_and_redacts_tok
         principles: vec!["Verify concrete output before finishing.".to_string()],
         traits: Default::default(),
         coding_guidance: vec!["Stay within workspace.".to_string()],
-        allowed_models: vec!["openai/gpt-5.5".to_string()],
+        allowed_models: vec!["openai/gpt-6.1-sol".to_string()],
         metadata: Default::default(),
     };
     let receipt = server_charter.receipt();
@@ -79,7 +79,7 @@ async fn afc_run_gateway_provider_executes_server_resolved_turns_and_redacts_tok
                 serde_json::from_slice(&body).expect("valid GatewayTurnRequest JSON");
             assert_eq!(req.contract_version, "afc.code.turn.v1");
             assert_eq!(req.session_id, "session-e2e-42");
-            assert_eq!(req.model, "openai/gpt-5.5");
+            assert_eq!(req.model, "openai/gpt-6.1-sol");
             assert_eq!(req.reasoning_effort, Some(ReasoningEffort::High));
             assert!(
                 req.channels.charter.is_none(),
@@ -111,7 +111,7 @@ async fn afc_run_gateway_provider_executes_server_resolved_turns_and_redacts_tok
 
             let resp = GatewayTurnResponse {
                 contract_version: "afc.code.turn.v1".to_string(),
-                model: "openai/gpt-5.5".to_string(),
+                model: "openai/gpt-6.1-sol".to_string(),
                 confirmed_model: None,
                 provider: "openai".to_string(),
                 stop_reason: StopReason::Completed,
@@ -129,6 +129,7 @@ async fn afc_run_gateway_provider_executes_server_resolved_turns_and_redacts_tok
                     revision: receipt.revision.clone(),
                     sha256: Some(receipt.sha256.clone()),
                 },
+                billing: None,
             };
             let resp_bytes = serde_json::to_vec(&resp).unwrap();
             let http_resp = format!(
@@ -155,7 +156,7 @@ async fn afc_run_gateway_provider_executes_server_resolved_turns_and_redacts_tok
                 "--endpoint",
                 &endpoint,
                 "-m",
-                "openai/gpt-5.5-high",
+                "openai/gpt-6.1-sol-high",
                 "--session-id",
                 "session-e2e-42",
                 "--no-keychain",

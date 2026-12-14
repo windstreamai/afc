@@ -43,8 +43,8 @@ pub enum AfcError {
         message: String,
     },
 
-    /// Request or context exceeded the configured byte or token envelope budget.
-    #[error("budget exceeded ({actual_bytes} > {max_bytes} bytes): {message}")]
+    /// Request, context, or metered budget ceiling was exceeded.
+    #[error("{}", format_budget_exceeded(*.actual_bytes, *.max_bytes, message))]
     BudgetExceeded {
         actual_bytes: usize,
         max_bytes: usize,
@@ -148,5 +148,41 @@ impl AfcError {
                 ..
             }
         )
+    }
+}
+
+fn format_budget_exceeded(actual_bytes: usize, max_bytes: usize, message: &str) -> String {
+    if actual_bytes == 0 && max_bytes == 0 {
+        format!("budget exceeded: {message}")
+    } else {
+        format!("budget exceeded ({actual_bytes} > {max_bytes} bytes): {message}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn budget_exceeded_omits_zero_byte_placeholder_for_non_byte_ceilings() {
+        let credit_err = AfcError::BudgetExceeded {
+            actual_bytes: 0,
+            max_bytes: 0,
+            message: "insufficient credits".to_string(),
+        };
+        assert_eq!(
+            credit_err.to_string(),
+            "budget exceeded: insufficient credits"
+        );
+
+        let byte_err = AfcError::BudgetExceeded {
+            actual_bytes: 2048,
+            max_bytes: 1024,
+            message: "request envelope too large".to_string(),
+        };
+        assert_eq!(
+            byte_err.to_string(),
+            "budget exceeded (2048 > 1024 bytes): request envelope too large"
+        );
     }
 }

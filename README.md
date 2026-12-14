@@ -1,8 +1,8 @@
 # AFC (`afc`) — Always Factory Coding
 
-**AFC** is a headless coding harness inspired by Wind Stream's `wind-code` harness, designed primarily to run in sandboxed, autonomous environments or be driven by interactive coding harnesses like Agy, Codex, and Claude Code.
+**AFC** is headless autonomous AI coding—built to scale beyond a single machine or chat window across parallel cloud sandboxes, multi-model pipelines, and coordinated agent swarms, or plug directly into interactive harnesses like Agy, Codex, and Claude Code.
 
-The model gets a bounded `code` space with only two tools: **`exec`** (shell commands) and **`finish`** (`summary`, `verification`, `changed_files`). Plain text replies are rejected. Drop a single zero-dependency binary into any container or worktree, hand it a task, and get back a verified, secret-redacted report—no runtime to install, no chatty transcript to parse.
+Every run executes through a focused `code` loop with two deterministic primitives: **`exec`** (shell commands) and **`finish`** (`summary`, `verification`, `changed_files`). Drop a single zero-dependency binary into any container, microVM, or worktree—or pair it with Wind Stream cloud models and `--sandbox` execution—and get back verified, secret-redacted results with cryptographic receipts.
 
 ---
 
@@ -11,7 +11,7 @@ The model gets a bounded `code` space with only two tools: **`exec`** (shell com
 ````markdown
 ## Using `afc` (Always Factory Coding)
 
-Use `afc` to delegate bounded coding tasks, read-only scouts/reviews, or multi-agent board-coordinated slices:
+Use `afc` to fan out autonomous coding tasks, cross-provider reviews, cloud `--sandbox` runs, and multi-agent board-coordinated swarms:
 
 - **Silent coding run (3-line summary on stdout)**:
   ```bash
@@ -108,9 +108,9 @@ afc run -m gemini-4-carbon-high --read-only \
   "Inspect git diff origin/main...HEAD. Check for bugs, security/redaction issues, and test gaps. Report findings + Approve/Request changes in finish."
 ```
 
-### 3. Path-scoped edits & multi-agent coordination (`--allow-path`, `--worktree`, `afc board`)
+### 3. Parallel multi-agent swarms & path-owned slices (`afc board`, `--worktree`, `--allow-path`)
 
-Bound an agent's blast radius in place with `--allow-path <GLOB>` (warm build cache, zero worktree overhead; out-of-scope edits roll back automatically), or combine `--worktree`, `--allow-path`, and `--board` so concurrent peers coordinate mid-flight:
+Scale concurrent agents across a shared codebase in place with `--allow-path <GLOB>` (warm build cache, zero worktree overhead), or combine `--worktree`, `--allow-path`, and `--board` so parallel peers coordinate mid-flight without stepping on each other:
 
 ```bash
 # Coordinator posts initial context to the shared JSONL board
@@ -127,7 +127,7 @@ afc run -m gemini-4-hydrogen --board .afc/board.jsonl --as worker-api \
   "Wire SessionToken expiry errors to HTTP 401 and run cargo test -p api" &
 
 wait
-afc board read --board .afc/board.jsonl
+afc board --board .afc/board.jsonl
 ```
 
 While a worker is running, any new `@<agent_name>`, `@all`, or broadcast post appended to `--board` is delivered automatically inside its next `exec` `ToolResult` (`board_updates`). With `--worktree`, the worker proposes a finish. AFC holds the claim through patch application and cleanup, publishes the result, then releases the claim. If cleanup fails after application, `worktree.application` remains `applied` in the snapshot. Retry cleanup only. See [RFC 0003: Composable Swarm Primitives & Shared Coordination Board](context/rfcs/0003-bounded-swarm.md).
@@ -228,7 +228,7 @@ security add-generic-password -U -s afc -a gemini-api-key -w
 security add-generic-password -U -s afc -a anthropic-api-key -w
 ```
 
-With `WINDSTREAM_API_KEY` (or a self-hosted `AFC_GATEWAY_URL` + `AFC_GATEWAY_TOKEN`), pass `--sandbox` (and optional `--sandbox-provider <PROVIDER>`) to provision a managed remote `afc.exec.v1` sandbox lease (`/v1/exec/leases`) that automatically tears down before `/complete` so `RunState.run_receipt` (`--json`) seals both `line_items.model` and `line_items.execution`.
+With `WINDSTREAM_API_KEY` (or a self-hosted `AFC_GATEWAY_URL` + `AFC_GATEWAY_TOKEN`), `afc run` unlocks on-demand frontier models and `--sandbox` cloud microVMs (`/v1/exec/leases`, optional `--sandbox-provider <PROVIDER>`) with live per-turn spend telemetry (`[step N] metered: ...`) and an Ed25519-signed `Settlement` summary across model and sandbox execution. Run `afc account` (`GET /v1/account`) at any time to view available balance, multi-surface throughput across runs and sandboxes, and recent activity.
 
 **Cloud and gateway model slugs:** `-m <[provider/]model[-low|-medium|-high|-none]>` falls back to `AFC_MODEL` (and optional `AFC_PROVIDER` for custom bare model names). Trailing `-low`, `-medium`, `-high`, or `-none` sets reasoning effort (defaulting to `medium` when omitted; pass `--effort` to override explicitly). Ambiguous bare model names fail closed without guessing or substituting.
 
@@ -263,8 +263,8 @@ With `WINDSTREAM_API_KEY` (or a self-hosted `AFC_GATEWAY_URL` + `AFC_GATEWAY_TOK
 | `--read-only` | `false` | Enforce fail-closed read-only execution (`ReadOnlyViolation` + rollback on mutation) |
 | `--allow-path <GLOB>` | unset | Restrict file edits to matching relative paths/globs (repeatable; rolls back out-of-scope edits) |
 | `--worktree` | `false` | Requires a Git repository root. Execute in a detached worktree and apply the scoped diff before completion |
-| `--board <PATH>` | `AFC_BOARD` | Attach to a shared JSONL coordination board for mid-flight updates and path claims |
-| `--as <NAME>` | `AFC_AGENT` | Agent roster handle on `--board` (required when `--board` is set) |
+| `--board <PATH>` | `AFC_BOARD` | Join a shared collaboration board for mid-flight updates and path claims |
+| `--as <NAME>` | `AFC_AGENT` | Agent handle on `--board` (required when `--board` is set) |
 | `--exec-cmd <CMD>` | unset | Delegate `exec` to a sandbox CLI wrapper (argv-split, zero host shell evaluation) |
 | `--sandbox` | `false` | Provision a managed remote `afc.exec.v1` sandbox lease (`/v1/exec/leases`) torn down before `/complete` |
 | `--sandbox-provider <NAME>` | unset | Managed sandbox execution backend (e.g. `smolmachines`, `modal`, `e2b`, `auto`; implies `--sandbox`) |
@@ -272,20 +272,22 @@ With `WINDSTREAM_API_KEY` (or a self-hosted `AFC_GATEWAY_URL` + `AFC_GATEWAY_TOK
 | `--max-tokens <N>` | unset | Aggregate total token ceiling across turns (`--max-total-tokens` alias) |
 | `--charter <PATH>` | neutral OSS charter | JSON `CharterSpec` file path enforcing `allowed_models` and SHA-256 receipt |
 
-*(Advanced plumbing flags `--session-id`, `--retries`, `--timeout-secs`, `--max-exec-timeout-secs`, `--max-output-tokens`, `--exec-endpoint`, `--exec-teardown-endpoint`, `--no-keychain`, `--keychain-service`, and `--reviewer-*` remain supported for gateway/CI scripting while hidden from default `--help`.)*
+*(Advanced plumbing flags `--session-id`, `--run-id`, `--brief-id`, `--remote-cwd`, `--max-budget-cents`, `--retries`, `--timeout-secs`, `--max-exec-timeout-secs`, `--max-output-tokens`, `--exec-endpoint`, `--exec-teardown-endpoint`, `--no-keychain`, `--keychain-service`, and `--reviewer-*`—plus `AFC_SESSION_ID`, `AFC_RUN_ID`, `AFC_BRIEF_ID`, `AFC_REMOTE_CWD`, `AFC_MAX_BUDGET_CENTS`, `AFC_EXEC_ENDPOINT`, and `AFC_EXEC_TEARDOWN_ENDPOINT`—remain supported for companion/CI orchestration while hidden from default `--help`.)*
 
-### `afc board <COMMAND>`
+### `afc board [COMMAND]`
 
+- `afc board [--board <PATH>] [--for <NAME>] [--since <SEQ>] [--limit <N>] [--json | -q]` — View the shared collaboration board (participants, active path claims, and recent messages; falls back to `AFC_BOARD` or `.afc/board.jsonl`).
 - `afc board post --board <PATH> --as <NAME> [--kind <KIND>] [--mention <NAME>...] [--path <GLOB>...] <MESSAGE>` — Append a redacted message or finding (`@handles` in text are auto-extracted).
 - `afc board read --board <PATH> [--since <SEQ>] [--for <NAME>] [--limit <N>] [--json | -q]` — Read sequenced board messages.
 - `afc board claim --board <PATH> --as <NAME> <PATH_GLOB>... [--json | -q]` — Atomically claim disjoint path patterns (fails closed on active peer overlap).
 - `afc board release --board <PATH> --as <NAME> [<PATH_GLOB>...] [--json | -q]` — Release specific or all active claims held by `<NAME>`.
 - `afc board claims --board <PATH> [--json | -q]` — List currently active path claims.
 
-### `afc demo` & `afc inspect`
+### `afc demo`, `afc inspect`, & `afc account`
 
 - `afc demo [--output-dir <DIR>] [--json | -q/--quiet]` — 100% offline fixture smoke run.
-- `afc inspect <RUN_FILE> [--json | -q/--quiet]` — Render a persisted `<run_id>.json` snapshot.
+- `afc inspect <RUN_FILE> [--json | -q/--quiet]` — Render a persisted `<run_id>.json` snapshot (including any signed `Settlement` breakdown).
+- `afc account [--window 24h|7d|30d] [--scope organization|me] [--recent <1..50>] [--provider windstream|gateway] [--endpoint <BASE_URL>] [--json | -q/--quiet]` — View account balance, multi-surface throughput, and recent runs (`/v1/account`).
 
 ---
 
@@ -304,8 +306,8 @@ afc/
 ├── crates/
 │   ├── afc-core/                      # Leaf crate: Turn IR, exec+finish loop, guards, BoardStore, SecretRedactor, JsonRunStore
 │   ├── afc-charter/                   # Leaf crate: CharterSpec, SHA-256 receipts, 3-channel PromptComposer, 64 KiB AGENTS.md loader
-│   ├── afc-adapters/                  # OpenAI, Gemini, Anthropic, Fixture, GatewayAdapter, RetryModelClient, ModelCommandReviewer, TurnHandler
-│   └── afc/                           # Public facade (`CodeSpaceRunner`) + `afc` CLI (`run`, `board`, `demo`, `inspect`)
+│   ├── afc-adapters/                  # OpenAI, Gemini, Anthropic, Local, Fixture, GatewayAdapter, RunLeaseClient, ExecGateway, TurnHandler
+│   └── afc/                           # Public facade (`CodeSpaceRunner`) + `afc` CLI (`run`, `board`, `demo`, `inspect`, `account`)
 └── examples/
     └── charter-deployment/            # Neutral example of external server-resolved charter deployment
 ```

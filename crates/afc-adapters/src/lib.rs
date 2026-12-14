@@ -35,16 +35,17 @@ pub use exec_gateway::{
     ExecGatewayRequest, ExecGatewayResponse, ExecTeardownResponse,
 };
 pub use lease::{
-    AdmittedExecLease, AdmittedRunLease, CompleteRunLeaseRequest, DEFAULT_LEASE_TIMEOUT,
-    OpenExecLeaseRequest, OpenRunLeaseRequest, RunLeaseClient, RunLeaseClientConfig,
-    RunSettlementState,
+    AccountQuery, AccountScope, AccountWindow, AdmittedExecLease, AdmittedRunLease,
+    CompleteRunLeaseRequest, DEFAULT_LEASE_TIMEOUT, OpenExecLeaseRequest, OpenRunLeaseRequest,
+    RunLeaseClient, RunLeaseClientConfig, RunSettlementState,
 };
 
 pub use fixture::{FixtureAdapter, FixtureTurn};
 pub use gateway::{
     DEFAULT_GATEWAY_MAX_OUTPUT_TOKENS, DEFAULT_GATEWAY_MAX_REQUEST_BYTES, DEFAULT_GATEWAY_TIMEOUT,
-    GatewayAdapter, GatewayConfig, GatewayErrorBody, GatewayTurnRequest, GatewayTurnResponse,
-    SessionIdPolicy,
+    GatewayAdapter, GatewayConfig, GatewayErrorBody, GatewayTurnBilling, GatewayTurnRequest,
+    GatewayTurnResponse, MeteredAmount, SessionIdPolicy, TurnBillingCallback,
+    derive_turn_request_id,
 };
 pub use gemini::{
     DEFAULT_GEMINI_BASE_ENDPOINT, DEFAULT_GEMINI_MAX_OUTPUT_TOKENS, DEFAULT_GEMINI_TIMEOUT,

@@ -5,9 +5,11 @@
 //! so active API keys or pattern-matched credentials can never leak to `stderr`.
 
 use std::io::{self, Stderr, Write};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use afc::{AdvisoryVerdict, AgentEvent, EventSink, ReasoningEffort, SecretRedactor};
+use afc::{
+    AdvisoryVerdict, AgentEvent, EventSink, GatewayTurnBilling, ReasoningEffort, SecretRedactor,
+};
 
 const MAX_COMMAND_PREVIEW_CHARS: usize = 100;
 const MAX_OUTPUT_PREVIEW_CHARS: usize = 100;
@@ -19,6 +21,8 @@ pub struct ProgressSink<W: Write + Send> {
     model: String,
     effort: Option<ReasoningEffort>,
     redactor: SecretRedactor,
+    turn_billing: Option<Arc<Mutex<Option<GatewayTurnBilling>>>>,
+    show_turn_remaining: bool,
 }
 
 impl ProgressSink<Stderr> {
@@ -45,7 +49,25 @@ impl<W: Write + Send> ProgressSink<W> {
             model: model.into(),
             effort,
             redactor,
+            turn_billing: None,
+            show_turn_remaining: false,
         }
+    }
+
+    /// Attaches a shared per-turn billing telemetry slot populated by [`afc::GatewayAdapter`]
+    /// so each completed metered model turn prints live spend on `stderr`.
+    pub fn with_turn_billing(
+        mut self,
+        turn_billing: Arc<Mutex<Option<GatewayTurnBilling>>>,
+    ) -> Self {
+        self.turn_billing = Some(turn_billing);
+        self
+    }
+
+    /// Includes `remaining $...` on per-turn metered lines when an explicit budget cap was set.
+    pub fn with_turn_billing_remaining(mut self, show_remaining: bool) -> Self {
+        self.show_turn_remaining = show_remaining;
+        self
     }
 
     /// Formats a single [`AgentEvent`] into an optional single-line redacted progress message.
@@ -94,14 +116,40 @@ impl<W: Write + Send> ProgressSink<W> {
                 }
             }
             AgentEvent::FinishProposed { step, .. } => format!("[step {step}] finishing..."),
+            AgentEvent::TurnReceived { step, .. } => {
+                let billing = self
+                    .turn_billing
+                    .as_ref()
+                    .and_then(|slot| slot.lock().ok().and_then(|mut guard| guard.take()))?;
+                let mut parts = Vec::new();
+                if let Some(turn) = &billing.turn_cogs {
+                    parts.push(format!("turn {}", turn.usd.trim()));
+                }
+                if let Some(spent) = &billing.run_spent {
+                    parts.push(format!("run {}", spent.usd.trim()));
+                }
+                if self.show_turn_remaining
+                    && let Some(rem) = &billing.run_remaining
+                {
+                    parts.push(format!("remaining {}", rem.usd.trim()));
+                }
+                if parts.is_empty() {
+                    return None;
+                }
+                format!("[step {step}] metered: {}", parts.join(" · "))
+            }
             AgentEvent::RunStarted { .. }
-            | AgentEvent::TurnReceived { .. }
             | AgentEvent::CommandProposed { .. }
             | AgentEvent::RunFinished { .. } => return None,
         };
 
-        // Defense-in-depth: redact the complete rendered line before writing.
-        Some(self.redactor.redact(&raw_line))
+        // Defense-in-depth: redact and strip terminal control characters before writing.
+        let redacted = self.redactor.redact(&raw_line);
+        let sanitized: String = redacted
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        Some(sanitized)
     }
 
     fn redacted_preview(&self, text: &str, max_chars: usize) -> String {
@@ -278,5 +326,96 @@ mod tests {
         assert_eq!(lines[0], "[step 1] querying gpt-6-astra...");
         assert!(lines[1].starts_with("[step 1] denied: "));
         assert!(lines[1].ends_with("..."));
+    }
+
+    #[test]
+    fn progress_sink_emits_metered_turn_billing_and_shows_remaining_only_when_budgeted() {
+        use afc::MeteredAmount;
+
+        let secret = "secret_billing_token_abc123456";
+        let redactor = SecretRedactor::with_secrets([secret]);
+        let buf = SharedBuf::default();
+        let slot = Arc::new(Mutex::new(None));
+        let sink =
+            ProgressSink::with_writer(buf.clone(), "gemini-4-hydrogen", None, redactor.clone())
+                .with_turn_billing(Arc::clone(&slot));
+
+        // Unmetered TurnReceived produces no extra line.
+        sink.emit(&AgentEvent::TurnReceived {
+            step: 1,
+            model: "gemini-4-hydrogen".to_string(),
+            assistant_text: String::new(),
+            tool_call_count: 1,
+        });
+        assert!(buf.contents().is_empty());
+
+        // Default metered TurnReceived highlights turn & cumulative run spend without artificial remaining caps.
+        *slot.lock().unwrap() = Some(GatewayTurnBilling {
+            turn_cogs: Some(MeteredAmount {
+                units: "2640".to_string(),
+                usd: "$0.0022".to_string(),
+            }),
+            run_spent: Some(MeteredAmount {
+                units: "5640".to_string(),
+                usd: format!("$0.0047-{secret}"),
+            }),
+            run_remaining: Some(MeteredAmount {
+                units: "594360".to_string(),
+                usd: "$0.4953".to_string(),
+            }),
+        });
+        sink.emit(&AgentEvent::TurnReceived {
+            step: 1,
+            model: "gemini-4-hydrogen".to_string(),
+            assistant_text: String::new(),
+            tool_call_count: 1,
+        });
+        // Subsequent TurnReceived without new billing remains silent.
+        sink.emit(&AgentEvent::TurnReceived {
+            step: 2,
+            model: "gemini-4-hydrogen".to_string(),
+            assistant_text: String::new(),
+            tool_call_count: 1,
+        });
+
+        let rendered = buf.contents();
+        assert!(!rendered.contains(secret));
+        let lines: Vec<&str> = rendered.lines().collect();
+        assert_eq!(lines.len(), 1, "{rendered}");
+        assert_eq!(
+            lines[0],
+            "[step 1] metered: turn $0.0022 · run $0.0047-[REDACTED]"
+        );
+
+        // When explicit budget tracking is enabled, `remaining` is also rendered and redacted.
+        let budgeted_buf = SharedBuf::default();
+        let budgeted_sink =
+            ProgressSink::with_writer(budgeted_buf.clone(), "gemini-4-hydrogen", None, redactor)
+                .with_turn_billing(Arc::clone(&slot))
+                .with_turn_billing_remaining(true);
+        *slot.lock().unwrap() = Some(GatewayTurnBilling {
+            turn_cogs: Some(MeteredAmount {
+                units: "2640".to_string(),
+                usd: "$0.0022".to_string(),
+            }),
+            run_spent: Some(MeteredAmount {
+                units: "5640".to_string(),
+                usd: "$0.0047".to_string(),
+            }),
+            run_remaining: Some(MeteredAmount {
+                units: "594360".to_string(),
+                usd: format!("$0.4953-{secret}"),
+            }),
+        });
+        budgeted_sink.emit(&AgentEvent::TurnReceived {
+            step: 1,
+            model: "gemini-4-hydrogen".to_string(),
+            assistant_text: String::new(),
+            tool_call_count: 1,
+        });
+        assert_eq!(
+            budgeted_buf.contents().trim(),
+            "[step 1] metered: turn $0.0022 · run $0.0047 · remaining $0.4953-[REDACTED]"
+        );
     }
 }

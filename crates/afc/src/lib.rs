@@ -28,15 +28,17 @@ pub use afc_charter as charter;
 pub use afc_core as core;
 
 pub use afc_adapters::{
-    AdmittedExecLease, AdmittedRunLease, CompleteRunLeaseRequest, DEFAULT_EXEC_HTTP_GRACE,
-    DEFAULT_GEMINI_BASE_ENDPOINT, DEFAULT_LEASE_TIMEOUT, EXEC_CONTRACT_VERSION, EndpointPolicy,
-    ExecGateway, ExecGatewayConfig, ExecGatewayRequest, ExecGatewayResponse, ExecTeardownResponse,
-    FixtureAdapter, FixtureTurn, GEMINI_PROVIDER_ID, GatewayAdapter, GatewayConfig, GeminiConfig,
+    AccountQuery, AccountScope, AccountWindow, AdmittedExecLease, AdmittedRunLease,
+    CompleteRunLeaseRequest, DEFAULT_EXEC_HTTP_GRACE, DEFAULT_GEMINI_BASE_ENDPOINT,
+    DEFAULT_LEASE_TIMEOUT, EXEC_CONTRACT_VERSION, EndpointPolicy, ExecGateway, ExecGatewayConfig,
+    ExecGatewayRequest, ExecGatewayResponse, ExecTeardownResponse, FixtureAdapter, FixtureTurn,
+    GEMINI_PROVIDER_ID, GatewayAdapter, GatewayConfig, GatewayTurnBilling, GeminiConfig,
     GeminiGenerateContentAdapter, GeminiWireOptions, HandlerTransport, HeaderAlertCallback,
-    OpenAiConfig, OpenAiResponsesAdapter, OpenExecLeaseRequest, OpenRunLeaseRequest,
+    MeteredAmount, OpenAiConfig, OpenAiResponsesAdapter, OpenExecLeaseRequest, OpenRunLeaseRequest,
     RetryModelClient, RetryPolicy, RunLeaseClient, RunLeaseClientConfig, RunSettlementState,
-    SessionIdPolicy, TurnHandler, TurnHandlerConfig, build_gemini_endpoint, decode_gemini_response,
-    encode_gemini_request, validate_gemini_model_name,
+    SessionIdPolicy, TurnBillingCallback, TurnHandler, TurnHandlerConfig, build_gemini_endpoint,
+    decode_gemini_response, derive_turn_request_id, encode_gemini_request,
+    validate_gemini_model_name,
 };
 pub use afc_adapters::{
     ModelCommandReviewer, ModelReviewerConfig, ReviewerProvider, decode_review_verdict,

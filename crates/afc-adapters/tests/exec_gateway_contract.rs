@@ -269,3 +269,36 @@ async fn exec_gateway_redacts_debug_transport_and_version_errors_and_surfaces_te
     let td_err2 = gw.teardown().await.unwrap_err().to_string();
     assert!(td_err2.contains("destroyed=false"), "{td_err2}");
 }
+
+#[tokio::test]
+async fn exec_gateway_maps_402_budget_exceeded_with_billing_url() {
+    let transport = RecordingTransport::new(vec![Ok(HttpResponse {
+        status: 402,
+        headers: BTreeMap::new(),
+        body: serde_json::to_vec(&serde_json::json!({
+            "error": "budget_exceeded",
+            "message": "Execution lease exceeded reserved credit ceiling ($0.50)",
+            "billing_url": "https://billing.example.test/org/billing"
+        }))
+        .unwrap(),
+    })]);
+
+    let cfg = ExecGatewayConfig::new(
+        "https://exec.example.test/v1/exec",
+        EndpointPolicy::https_hosts(["exec.example.test"]),
+        ".",
+    )
+    .with_bearer_token("exec-tok-402");
+    let gw = ExecGateway::with_transport(cfg, transport).unwrap();
+
+    let err = gw.execute("cargo test").await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            AfcError::BudgetExceeded { ref message, .. }
+                if message.contains("Execution lease exceeded reserved credit ceiling")
+                    && message.contains("https://billing.example.test/org/billing")
+        ),
+        "expected BudgetExceeded with billing_url, got: {err:?}"
+    );
+}

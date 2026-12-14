@@ -8,19 +8,23 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use afc_charter::{CharterAuthorityMode, CharterReceipt};
 use afc_core::{
     AfcError, AfcResult, CONTRACT_VERSION, CharterReceiptRef, ModelClient, PromptChannels,
-    ReasoningEffort, StopReason, TokenUsage, ToolChoicePolicy, TurnItem, TurnRequest, TurnResponse,
-    async_trait, finish_tool_json_schema, models_match, parse_turn_output, validate_turn_request,
+    ReasoningEffort, SecretRedactor, StopReason, TokenUsage, ToolChoicePolicy, TurnItem,
+    TurnRequest, TurnResponse, async_trait, finish_tool_json_schema, models_match,
+    parse_turn_output, validate_turn_request,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use url::Url;
 
 use crate::transport::{
     EndpointPolicy, HeaderAlertCallback, HttpRequest, HttpTransport, ReqwestTransport,
-    TransportError, notify_response_alerts, validate_http_header,
+    TransportError, notify_response_alerts, sanitize_terminal_text, validate_http_header,
 };
 
 /// Default request envelope UTF-8 byte ceiling (configurable via [`GatewayConfig`]).
@@ -87,12 +91,160 @@ impl SessionIdPolicy {
     }
 }
 
+fn deserialize_units_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = serde_json::Value::deserialize(deserializer)?;
+    match val {
+        serde_json::Value::String(s) => Ok(s),
+        serde_json::Value::Number(n) => Ok(n.to_string()),
+        other => Err(serde::de::Error::custom(format!(
+            "expected string or integer units, got {other}"
+        ))),
+    }
+}
+
+/// Pre-formatted metered credit and currency quantity (`{ units, usd }`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeteredAmount {
+    #[serde(deserialize_with = "deserialize_units_string")]
+    pub units: String,
+    pub usd: String,
+}
+
+/// Optional in-band per-turn and cumulative run spend telemetry returned by metered gateways.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct GatewayTurnBilling {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_cogs: Option<MeteredAmount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_spent: Option<MeteredAmount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_remaining: Option<MeteredAmount>,
+}
+
+/// Callback invoked whenever a gateway turn response includes [`GatewayTurnBilling`].
+pub type TurnBillingCallback = Arc<dyn Fn(&GatewayTurnBilling) + Send + Sync>;
+
+const MAX_BILLING_URL_BYTES: usize = 512;
+static ADAPTER_INSTANCE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_adapter_instance_salt() -> String {
+    let seq = ADAPTER_INSTANCE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{nanos:x}-{seq:x}")
+}
+
+/// Sanitizes an optional HTTPS billing management URL from a structured `402` error body.
+pub(crate) fn sanitize_billing_url(raw: Option<&str>, redactor: &SecretRedactor) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_BILLING_URL_BYTES
+        || trimmed.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.fragment().is_some()
+        || parsed.host_str().is_none()
+    {
+        return None;
+    }
+    let normalized = parsed.to_string();
+    let redacted = redactor.redact(&normalized);
+    if redacted != normalized || redacted.len() > MAX_BILLING_URL_BYTES {
+        return None;
+    }
+    Some(normalized)
+}
+
+pub(crate) fn append_billing_url_on_402(
+    status: u16,
+    message: String,
+    billing_url: Option<&str>,
+    redactor: &SecretRedactor,
+) -> String {
+    if status != 402 {
+        return message;
+    }
+    match sanitize_billing_url(billing_url, redactor) {
+        Some(url) if !message.contains(&url) => format!("{message} (manage billing: {url})"),
+        _ => message,
+    }
+}
+
+/// Derives a deterministic per-turn request identifier that stays identical across
+/// transport-level retries of the same turn while changing on every new agent step.
+pub fn derive_turn_request_id(session_id: &str, request: &TurnRequest) -> String {
+    derive_turn_request_id_salted(session_id, None, request)
+}
+
+fn derive_turn_request_id_salted(
+    session_id: &str,
+    adapter_salt: Option<&str>,
+    request: &TurnRequest,
+) -> String {
+    if let Some(explicit) = request
+        .metadata
+        .get("request_id")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 112
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+        })
+    {
+        return if request.items.len() <= 1 {
+            explicit.to_string()
+        } else {
+            format!("{explicit}-items-{}", request.items.len())
+        };
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(session_id.as_bytes());
+    hasher.update([0]);
+    if let Some(salt) = adapter_salt {
+        hasher.update(salt.as_bytes());
+    }
+    hasher.update([0]);
+    hasher.update(request.model.as_bytes());
+    hasher.update([0]);
+    if let Ok(envelope_bytes) = serde_json::to_vec(&(
+        &request.channels,
+        &request.items,
+        &request.tool_choice,
+        &request.reasoning_effort,
+        &request.max_output_tokens,
+    )) {
+        hasher.update(&envelope_bytes);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    format!("afc-turn-{hex}")
+}
+
 /// Wire request body exchanged between [`GatewayAdapter`] and [`crate::handler::TurnHandler`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewayTurnRequest {
     pub contract_version: String,
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     pub model: String,
     pub channels: PromptChannels,
     pub items: Vec<TurnItem>,
@@ -121,6 +273,8 @@ pub struct GatewayTurnResponse {
     pub usage: Option<TokenUsage>,
     pub request_id: String,
     pub charter_receipt: CharterReceiptRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing: Option<GatewayTurnBilling>,
 }
 
 /// Structured JSON error payload returned by [`crate::handler::TurnHandler`] on non-2xx statuses.
@@ -131,6 +285,8 @@ pub struct GatewayErrorBody {
     pub message: String,
     #[serde(default)]
     pub retryable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_url: Option<String>,
 }
 
 /// Configuration for [`GatewayAdapter`].
@@ -150,7 +306,10 @@ pub struct GatewayConfig {
     pub extra_headers: BTreeMap<String, String>,
     pub response_alert_header: Option<String>,
     pub alert_observer: Option<HeaderAlertCallback>,
+    pub billing_observer: Option<TurnBillingCallback>,
     pub finish_only_as_tools_list: bool,
+    pub send_turn_request_id: bool,
+    pub redactor: SecretRedactor,
 }
 
 impl std::fmt::Debug for GatewayConfig {
@@ -170,6 +329,7 @@ impl std::fmt::Debug for GatewayConfig {
             .field("extra_headers", &self.extra_headers)
             .field("response_alert_header", &self.response_alert_header)
             .field("finish_only_as_tools_list", &self.finish_only_as_tools_list)
+            .field("send_turn_request_id", &self.send_turn_request_id)
             .finish()
     }
 }
@@ -183,10 +343,12 @@ impl GatewayConfig {
         bearer_token: impl Into<String>,
         session_id: impl Into<String>,
     ) -> Self {
+        let token = bearer_token.into();
+        let redactor = SecretRedactor::with_secrets([token.as_str()]);
         Self {
             endpoint: endpoint.into(),
             endpoint_policy,
-            bearer_token: bearer_token.into(),
+            bearer_token: token,
             session_id: session_id.into(),
             session_id_policy: SessionIdPolicy::default(),
             default_max_output_tokens: DEFAULT_GATEWAY_MAX_OUTPUT_TOKENS,
@@ -202,7 +364,10 @@ impl GatewayConfig {
             extra_headers: BTreeMap::new(),
             response_alert_header: None,
             alert_observer: None,
+            billing_observer: None,
             finish_only_as_tools_list: false,
+            send_turn_request_id: true,
+            redactor,
         }
     }
 
@@ -247,10 +412,16 @@ impl GatewayConfig {
     }
 
     pub fn with_header(mut self, name: impl AsRef<str>, value: impl AsRef<str>) -> AfcResult<Self> {
-        let (k, v) =
-            validate_http_header(name.as_ref(), value.as_ref()).map_err(map_transport_error)?;
+        let (k, v) = validate_http_header(name.as_ref(), value.as_ref())
+            .map_err(|e| map_transport_error(e, &self.redactor))?;
         self.extra_headers.insert(k, v);
         Ok(self)
+    }
+
+    pub fn with_redactor(mut self, mut redactor: SecretRedactor) -> Self {
+        redactor.register_secret(self.bearer_token.clone());
+        self.redactor = redactor;
+        self
     }
 
     pub fn with_header_alert_observer(
@@ -263,8 +434,18 @@ impl GatewayConfig {
         self
     }
 
+    pub fn with_billing_observer(mut self, observer: TurnBillingCallback) -> Self {
+        self.billing_observer = Some(observer);
+        self
+    }
+
     pub fn with_finish_only_as_tools_list(mut self, enabled: bool) -> Self {
         self.finish_only_as_tools_list = enabled;
+        self
+    }
+
+    pub fn with_turn_request_id(mut self, enabled: bool) -> Self {
+        self.send_turn_request_id = enabled;
         self
     }
 }
@@ -274,18 +455,20 @@ pub struct GatewayAdapter {
     config: GatewayConfig,
     validated_endpoint: String,
     transport: Arc<dyn HttpTransport>,
+    instance_salt: String,
 }
 
 impl GatewayAdapter {
     /// Creates a gateway client backed by [`ReqwestTransport`] (redirects disabled, no retries).
     pub fn new(config: GatewayConfig) -> AfcResult<Self> {
-        let transport = ReqwestTransport::new().map_err(map_transport_error)?;
+        let transport =
+            ReqwestTransport::new().map_err(|e| map_transport_error(e, &config.redactor))?;
         Self::with_transport(config, Arc::new(transport))
     }
 
     /// Creates a gateway client with an injected [`HttpTransport`] (ideal for offline tests).
     pub fn with_transport(
-        config: GatewayConfig,
+        mut config: GatewayConfig,
         transport: Arc<dyn HttpTransport>,
     ) -> AfcResult<Self> {
         if config.bearer_token.trim().is_empty() {
@@ -293,6 +476,7 @@ impl GatewayAdapter {
                 "gateway adapter requires a non-empty bearer token".to_string(),
             ));
         }
+        config.redactor.register_secret(config.bearer_token.clone());
         config.session_id_policy.validate(&config.session_id)?;
         if config.default_max_output_tokens == 0 {
             return Err(AfcError::InvalidProtocol(
@@ -312,15 +496,17 @@ impl GatewayAdapter {
         let parsed = config
             .endpoint_policy
             .validate(&config.endpoint)
-            .map_err(map_transport_error)?;
+            .map_err(|e| map_transport_error(e, &config.redactor))?;
         for (name, value) in &config.extra_headers {
-            validate_http_header(name, value).map_err(map_transport_error)?;
+            validate_http_header(name, value)
+                .map_err(|e| map_transport_error(e, &config.redactor))?;
         }
 
         Ok(Self {
             config,
             validated_endpoint: parsed.to_string(),
             transport,
+            instance_salt: next_adapter_instance_salt(),
         })
     }
 
@@ -371,9 +557,18 @@ impl GatewayAdapter {
             (None, request.tool_choice)
         };
 
+        let request_id = self.config.send_turn_request_id.then(|| {
+            derive_turn_request_id_salted(
+                &self.config.session_id,
+                Some(&self.instance_salt),
+                request,
+            )
+        });
+
         let wire = GatewayTurnRequest {
             contract_version: CONTRACT_VERSION.to_string(),
             session_id: self.config.session_id.clone(),
+            request_id,
             model: request.model.clone(),
             channels: request.channels.clone(),
             items: request.items.clone(),
@@ -430,7 +625,7 @@ impl ModelClient for GatewayAdapter {
             .transport
             .send(http_req)
             .await
-            .map_err(map_transport_error)?;
+            .map_err(|e| map_transport_error(e, &self.config.redactor))?;
 
         notify_response_alerts(
             &response.headers,
@@ -453,25 +648,68 @@ impl ModelClient for GatewayAdapter {
                 response.status,
                 &response.body,
                 request,
+                &self.config.redactor,
             ));
         }
 
         let wire: GatewayTurnResponse = serde_json::from_slice(&response.body).map_err(|err| {
-            AfcError::InvalidProtocol(format!("gateway returned invalid JSON response: {err}"))
+            AfcError::InvalidProtocol(format!(
+                "gateway returned invalid JSON response: {}",
+                self.config
+                    .redactor
+                    .redact(&sanitize_terminal_text(&err.to_string()))
+            ))
         })?;
 
         if wire.contract_version != CONTRACT_VERSION {
             return Err(AfcError::InvalidProtocol(format!(
                 "gateway contract_version mismatch: expected '{CONTRACT_VERSION}', got '{}'",
-                wire.contract_version
+                self.config
+                    .redactor
+                    .redact_and_truncate(&sanitize_terminal_text(&wire.contract_version), 128)
             )));
         }
 
+        let reject_with_usage = |err: AfcError,
+                                 model: String,
+                                 stop_reason: StopReason,
+                                 usage: Option<TokenUsage>,
+                                 request_id: String,
+                                 charter_receipt: CharterReceiptRef,
+                                 provider: String|
+         -> AfcError {
+            if usage.is_some() {
+                AfcError::RejectedResponse {
+                    response: Box::new(TurnResponse {
+                        model,
+                        items: Vec::new(),
+                        stop_reason,
+                        usage,
+                        request_id: Some(request_id),
+                        charter_receipt: Some(charter_receipt),
+                        provider: Some(provider),
+                    }),
+                    source: Box::new(err),
+                }
+            } else {
+                err
+            }
+        };
+
         if !models_match(&request.model, &wire.model) {
-            return Err(AfcError::ModelMismatch {
-                requested: request.model.clone(),
-                returned: wire.model,
-            });
+            let returned = sanitize_terminal_text(&wire.model);
+            return Err(reject_with_usage(
+                AfcError::ModelMismatch {
+                    requested: request.model.clone(),
+                    returned: returned.clone(),
+                },
+                returned,
+                wire.stop_reason,
+                wire.usage,
+                wire.request_id,
+                wire.charter_receipt,
+                wire.provider,
+            ));
         }
 
         let effective_model = if let Some(confirmed) = wire
@@ -481,10 +719,19 @@ impl ModelClient for GatewayAdapter {
             .filter(|s| !s.is_empty())
         {
             if !models_match(&request.model, confirmed) {
-                return Err(AfcError::ModelMismatch {
-                    requested: request.model.clone(),
-                    returned: confirmed.to_string(),
-                });
+                let returned = sanitize_terminal_text(confirmed);
+                return Err(reject_with_usage(
+                    AfcError::ModelMismatch {
+                        requested: request.model.clone(),
+                        returned: returned.clone(),
+                    },
+                    returned,
+                    wire.stop_reason,
+                    wire.usage,
+                    wire.request_id,
+                    wire.charter_receipt,
+                    wire.provider,
+                ));
             }
             confirmed.to_string()
         } else {
@@ -492,18 +739,35 @@ impl ModelClient for GatewayAdapter {
         };
 
         if !wire.stop_reason.is_completed() {
-            return Err(AfcError::IncompleteResponse {
-                stop_reason: wire.stop_reason,
-                message: "gateway reported a non-completed stop_reason; refusing execution"
-                    .to_string(),
-            });
+            let stop = wire.stop_reason.clone();
+            return Err(reject_with_usage(
+                AfcError::IncompleteResponse {
+                    stop_reason: stop.clone(),
+                    message: "gateway reported a non-completed stop_reason; refusing execution"
+                        .to_string(),
+                },
+                effective_model,
+                stop,
+                wire.usage,
+                wire.request_id,
+                wire.charter_receipt,
+                wire.provider,
+            ));
         }
 
         if wire.charter_receipt.id.trim().is_empty()
             || wire.charter_receipt.revision.trim().is_empty()
         {
-            return Err(AfcError::InvalidProtocol(
-                "gateway response is missing governing charter id or revision".to_string(),
+            return Err(reject_with_usage(
+                AfcError::InvalidProtocol(
+                    "gateway response is missing governing charter id or revision".to_string(),
+                ),
+                effective_model,
+                wire.stop_reason,
+                wire.usage,
+                wire.request_id,
+                wire.charter_receipt,
+                wire.provider,
             ));
         }
 
@@ -514,14 +778,38 @@ impl ModelClient for GatewayAdapter {
                 .as_deref()
                 .is_some_and(CharterReceipt::is_valid_sha256_hex);
             if !valid {
-                return Err(AfcError::InvalidProtocol(
-                    "gateway response is missing a valid SHA-256 charter receipt digest"
-                        .to_string(),
+                return Err(reject_with_usage(
+                    AfcError::InvalidProtocol(
+                        "gateway response is missing a valid SHA-256 charter receipt digest"
+                            .to_string(),
+                    ),
+                    effective_model,
+                    wire.stop_reason,
+                    wire.usage,
+                    wire.request_id,
+                    wire.charter_receipt,
+                    wire.provider,
                 ));
             }
         }
 
-        parse_turn_output(&wire.items)?;
+        if let Err(err) = parse_turn_output(&wire.items) {
+            return Err(reject_with_usage(
+                err,
+                effective_model,
+                wire.stop_reason,
+                wire.usage,
+                wire.request_id,
+                wire.charter_receipt,
+                wire.provider,
+            ));
+        }
+
+        if let (Some(billing), Some(observer)) =
+            (wire.billing.as_ref(), self.config.billing_observer.as_ref())
+        {
+            observer(billing);
+        }
 
         Ok(TurnResponse {
             model: effective_model,
@@ -535,22 +823,61 @@ impl ModelClient for GatewayAdapter {
     }
 }
 
-fn map_gateway_http_error(status: u16, body: &[u8], request: &TurnRequest) -> AfcError {
+fn map_gateway_http_error(
+    status: u16,
+    body: &[u8],
+    request: &TurnRequest,
+    redactor: &SecretRedactor,
+) -> AfcError {
     let parsed = serde_json::from_slice::<GatewayErrorBody>(body).ok();
-    let code = parsed
+    let raw_json = if parsed.is_none() {
+        serde_json::from_slice::<serde_json::Value>(body).ok()
+    } else {
+        None
+    };
+    let raw_code = parsed
         .as_ref()
         .map(|b| b.error_code.as_str())
+        .or_else(|| {
+            raw_json.as_ref().and_then(|v| {
+                v.get("error_code")
+                    .or_else(|| v.get("error"))
+                    .or_else(|| v.get("code"))
+                    .and_then(serde_json::Value::as_str)
+            })
+        })
         .unwrap_or("unknown");
-    let message = parsed
+    let raw_message = parsed
         .as_ref()
         .map(|b| b.message.clone())
+        .or_else(|| {
+            raw_json
+                .as_ref()
+                .and_then(|v| v.get("message").and_then(serde_json::Value::as_str))
+                .map(ToOwned::to_owned)
+        })
         .unwrap_or_else(|| format!("gateway returned HTTP {status}"));
+    let base_message = redactor.redact_and_truncate(&sanitize_terminal_text(&raw_message), 512);
+    let billing_url = parsed
+        .as_ref()
+        .and_then(|b| b.billing_url.as_deref())
+        .or_else(|| {
+            raw_json
+                .as_ref()
+                .and_then(|v| v.get("billing_url").and_then(serde_json::Value::as_str))
+        });
+    let message = append_billing_url_on_402(status, base_message, billing_url, redactor);
     let retryable = parsed
         .as_ref()
         .map(|b| b.retryable)
+        .or_else(|| {
+            raw_json
+                .as_ref()
+                .and_then(|v| v.get("retryable").and_then(serde_json::Value::as_bool))
+        })
         .unwrap_or(status == 429 || status == 503);
 
-    match (status, code) {
+    match (status, raw_code) {
         (401, _) => AfcError::Unauthorized(message),
         (403, _) => AfcError::CharterDenied(message),
         (400, "unsupported_reasoning_effort") => AfcError::UnsupportedReasoningEffort {
@@ -559,7 +886,7 @@ fn map_gateway_http_error(status: u16, body: &[u8], request: &TurnRequest) -> Af
             reason: message,
         },
         (400, _) => AfcError::InvalidProtocol(message),
-        (413, _) => AfcError::BudgetExceeded {
+        (402 | 413, _) => AfcError::BudgetExceeded {
             actual_bytes: 0,
             max_bytes: 0,
             message,
@@ -572,22 +899,31 @@ fn map_gateway_http_error(status: u16, body: &[u8], request: &TurnRequest) -> Af
             stop_reason: StopReason::Incomplete,
             message,
         },
-        _ => AfcError::Transport {
-            retryable,
-            message: format!("HTTP {status} ({code}): {message}"),
-        },
+        _ => {
+            let clean_code = redactor.redact_and_truncate(&sanitize_terminal_text(raw_code), 64);
+            AfcError::Transport {
+                retryable,
+                message: format!("HTTP {status} ({clean_code}): {message}"),
+            }
+        }
     }
 }
 
-fn map_transport_error(err: TransportError) -> AfcError {
+fn map_transport_error(err: TransportError, redactor: &SecretRedactor) -> AfcError {
     match err {
-        TransportError::InvalidEndpoint(msg) => AfcError::InvalidProtocol(msg),
+        TransportError::InvalidEndpoint(msg) => {
+            AfcError::InvalidProtocol(redactor.redact(&sanitize_terminal_text(&msg)))
+        }
         TransportError::Timeout(msg) => AfcError::Transport {
             retryable: true,
-            message: format!("gateway request timed out: {msg}"),
+            message: format!(
+                "gateway request timed out: {}",
+                redactor.redact(&sanitize_terminal_text(&msg))
+            ),
         },
-        TransportError::Network { retryable, message } => {
-            AfcError::Transport { retryable, message }
-        }
+        TransportError::Network { retryable, message } => AfcError::Transport {
+            retryable,
+            message: redactor.redact(&sanitize_terminal_text(&message)),
+        },
     }
 }

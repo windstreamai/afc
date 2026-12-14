@@ -1,7 +1,7 @@
 mod credentials;
 mod progress;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -9,18 +9,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use afc::{
-    AdmittedRunLease, AlwaysApprove, ApprovalGate, BoardPost, BoardStore, CharterAuthorityMode,
-    CharterReceiptRef, CharterSpec, CodeSpaceRunner, CommandExecutor, CompleteRunLeaseRequest,
-    DEFAULT_TEARDOWN_TIMEOUT, EndpointPolicy, EventSink, ExecGateway, ExecGatewayConfig,
-    FileBoardStore, FixtureAdapter, FixtureTurn, GatewayAdapter, GatewayConfig, GeminiConfig,
+    AccountQuery, AccountScope, AccountWindow, AdmittedExecLease, AdmittedRunLease, AlwaysApprove,
+    ApprovalGate, BoardPost, BoardStore, CharterAuthorityMode, CharterReceiptRef, CharterSpec,
+    CodeSpaceRunner, CommandExecutor, CompleteRunLeaseRequest, DEFAULT_TEARDOWN_TIMEOUT,
+    EndpointPolicy, EventSink, ExecGateway, ExecGatewayConfig, FileBoardStore, FixtureAdapter,
+    FixtureTurn, GatewayAdapter, GatewayConfig, GatewayTurnBilling, GeminiConfig,
     GeminiGenerateContentAdapter, HeaderAlertCallback, JsonRunStore, LocalAdapter, LocalConfig,
     LocalRuntime, ModelClient, ModelCommandReviewer, ModelReviewerConfig, NewBoardPost,
     NoopEventSink, OpenAiConfig, OpenAiResponsesAdapter, OpenExecLeaseRequest, OpenRunLeaseRequest,
     PathClaim, PostKind, PromptApprovalGate, ReasoningEffort, RetryModelClient, RetryPolicy,
     ReviewerProvider, RunControl, RunLeaseClient, RunLeaseClientConfig, RunSettlementState,
     RunState, RunStatus, RunStore, SecretRedactor, SessionIdPolicy, ShellExecutor,
-    ShellExecutorConfig, TurnItem, WireTrace, WrapperExecutor, WrapperExecutorConfig,
-    split_shell_words, teardown_executor, validate_gemini_model_name,
+    ShellExecutorConfig, TurnBillingCallback, TurnItem, WireTrace, WrapperExecutor,
+    WrapperExecutorConfig, split_shell_words, teardown_executor, validate_gemini_model_name,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use credentials::{
@@ -33,7 +34,7 @@ use progress::ProgressSink;
 #[command(
     name = "afc",
     version,
-    about = "Always Factory Coding (AFC) reference CLI"
+    about = "Always Factory Coding (AFC) — headless autonomous AI coding"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -96,94 +97,134 @@ impl EffortArg {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum AccountProviderArg {
+    Windstream,
+    Gateway,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum AccountWindowArg {
+    #[value(name = "24h")]
+    H24,
+    #[value(name = "7d")]
+    D7,
+    #[value(name = "30d")]
+    D30,
+}
+
+impl AccountWindowArg {
+    fn into_account_window(self) -> AccountWindow {
+        match self {
+            Self::H24 => AccountWindow::Hours24,
+            Self::D7 => AccountWindow::Days7,
+            Self::D30 => AccountWindow::Days30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum AccountScopeArg {
+    Organization,
+    Me,
+}
+
+impl AccountScopeArg {
+    fn into_account_scope(self) -> AccountScope {
+        match self {
+            Self::Organization => AccountScope::Organization,
+            Self::Me => AccountScope::Me,
+        }
+    }
+}
+
 // Clap stores the run configuration inline; no long-lived enum instances.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Run a bounded `code` space task against a cloud or local model.
-    ///
-    /// Pass a consolidated model slug with `-m` (e.g. `-m gemini-4-carbon-high`,
-    /// `-m gpt-6-astra`, `-m anthropic/claude-sonnet-5-5`, or `-m openai/custom-model-medium`),
-    /// or set `AFC_MODEL`. For local inference use `local/lmstudio/<id>` or `local/ollama/<id>`.
-    /// Local runtimes use only their own optional token. Cloud credentials resolve env-first (`OPENAI_API_KEY`,
-    /// `GEMINI_API_KEY`/`GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`) with read-only macOS Keychain
-    /// fallback and active-secret redaction. Commands require approval unless `-y`/`--yes` is set.
+    /// Run an agentic coding task.
     Run {
-        /// Model slug `[provider/]model[-effort]` or `local/<runtime>/<exact-id>` (defaults to `AFC_MODEL`).
+        /// Model slug `[provider/]model[-effort]` or `local/<runtime>/<id>`.
         #[arg(short = 'm', long)]
         model: Option<String>,
-        /// Explicit reasoning effort override (`low`, `medium`, `high`, or `none`).
+        /// Reasoning effort override.
         #[arg(long, value_enum, conflicts_with = "no_effort")]
         effort: Option<EffortArg>,
-        /// Workspace directory for command execution and ancestor `AGENTS.md` discovery.
+        /// Workspace directory.
         #[arg(short = 'C', long, default_value = ".")]
         cwd: PathBuf,
-        /// Auto-approve proposed shell commands (skips interactive terminal approval prompt).
+        /// Auto-approve shell commands.
         #[arg(short = 'y', long)]
         yes: bool,
-        /// Suppress live progress; print only a strict 3-line summary.
+        /// Print 3-line summary.
         #[arg(short = 'q', long, conflicts_with = "json")]
         quiet: bool,
-        /// Emit machine-readable `RunState` JSON output instead of human-readable text.
+        /// Emit JSON output.
         #[arg(long)]
         json: bool,
-        /// Directory where the durable JSON run snapshot and JSONL event log are saved.
+        /// Directory to save the run snapshot and event log.
         #[arg(long)]
         output_dir: Option<PathBuf>,
-        /// Save redacted local request/response bodies as <run_id>.wire.jsonl.
+        /// Save redacted local wire traces as `<run_id>.wire.jsonl`.
         #[arg(long, requires = "output_dir")]
         trace_wire: bool,
-        /// Enforce fail-closed read-only workspace execution (rolls back mutations on violation).
+        /// Enforce read-only workspace execution.
         #[arg(long, conflicts_with_all = ["allow_paths", "exec_endpoint"])]
         read_only: bool,
-        /// Restrict file modifications to matching relative paths/globs (repeatable; rolls back out-of-scope edits).
+        /// Restrict edits to matching relative paths or globs.
         #[arg(long = "allow-path", value_name = "GLOB", conflicts_with_all = ["read_only", "exec_endpoint"])]
         allow_paths: Vec<String>,
-        /// Run from a Git repository root in a detached worktree. Apply changes before reporting completion.
+        /// Execute in a detached Git worktree.
         #[arg(long, conflicts_with_all = ["exec_cmd", "exec_endpoint"])]
         worktree: bool,
-        /// Attach to a shared JSONL coordination board (`AFC_BOARD` fallback) for mid-flight updates and path claims.
+        /// Join a shared collaboration board.
         #[arg(long, value_name = "PATH")]
         board: Option<PathBuf>,
-        /// Agent roster handle on `--board` (`AFC_AGENT` fallback, e.g. `scout-1` or `worker-auth`).
+        /// Agent handle on `--board`.
         #[arg(long = "as", value_name = "NAME")]
         agent_name: Option<String>,
-        /// Delegate each approved command to a sandbox CLI wrapper (argv-split, no extra host shell),
-        /// e.g. `"hourglass exec sbx-1 --"` or `"docker exec -i devbox /bin/bash -c"`.
+        /// External sandbox CLI wrapper command.
         #[arg(long, conflicts_with_all = ["exec_endpoint", "sandbox", "sandbox_provider"])]
         exec_cmd: Option<String>,
-        /// Provision a managed remote sandbox execution lease (`/v1/exec/leases` speaking `afc.exec.v1`)
-        /// and tear it down before run settlement so `RunReceipt` seals both model and execution items.
+        /// Execute commands in a managed cloud sandbox.
         #[arg(
             long,
             conflicts_with_all = ["exec_cmd", "exec_endpoint", "worktree", "read_only", "allow_paths"]
         )]
         sandbox: bool,
-        /// Managed sandbox execution backend (e.g. `smolmachines`, `modal`, `e2b`, or `auto`; implies `--sandbox`).
+        /// Managed sandbox backend (implies `--sandbox`).
         #[arg(
             long,
             value_name = "PROVIDER",
             conflicts_with_all = ["exec_cmd", "exec_endpoint", "worktree", "read_only", "allow_paths"]
         )]
         sandbox_provider: Option<String>,
-        /// Maximum number of agent turns before stopping.
-        #[arg(long, default_value_t = 20)]
+        /// Maximum agent turns.
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
         max_steps: u32,
-        /// Optional aggregate total token ceiling across turns (>= 1).
+        /// Maximum total tokens across turns.
         #[arg(
             long = "max-tokens",
             alias = "max-total-tokens",
             value_parser = clap::value_parser!(u64).range(1..)
         )]
         max_tokens: Option<u64>,
-        /// Optional JSON `CharterSpec` file path; defaults to a neutral OSS charter permitting `--model`.
+        /// Optional prepaid credit budget ceiling in cents for a governed run lease (>= 1).
+        #[arg(
+            long = "max-budget-cents",
+            value_name = "CENTS",
+            value_parser = clap::value_parser!(u32).range(1..),
+            hide = true
+        )]
+        max_budget_cents: Option<u32>,
+        /// Charter JSON file path.
         #[arg(long)]
         charter: Option<PathBuf>,
 
-        /// Explicit model provider (including `local`; falls back to `AFC_PROVIDER`).
+        /// Explicit provider (`openai`, `gemini`, `anthropic`, `windstream`, `gateway`, `local`).
         #[arg(long)]
         provider: Option<ProviderArg>,
-        /// Local runtime: lmstudio or ollama (or AFC_LOCAL_RUNTIME).
+        /// Local runtime (`lmstudio` or `ollama`).
         #[arg(long)]
         runtime: Option<LocalRuntime>,
         // --- Hidden plumbing & backwards-compatibility flags ---
@@ -203,7 +244,7 @@ enum Commands {
         #[arg(long, requires_all = ["reviewer_provider", "reviewer_model"], hide = true)]
         reviewer_endpoint: Option<String>,
         /// Optional maximum output token limit per model turn.
-        #[arg(long, hide = true)]
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..), hide = true)]
         max_output_tokens: Option<u32>,
         /// Per-turn HTTP request timeout in seconds (must be >= 1).
         #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..), hide = true)]
@@ -211,21 +252,34 @@ enum Commands {
         /// Operator ceiling for model-requested exec timeouts in seconds (>= 1).
         #[arg(long, default_value_t = 1800, value_parser = clap::value_parser!(u64).range(1..), hide = true)]
         max_exec_timeout_secs: u64,
-        /// Delegate each approved command to a remote `afc.exec.v1` HTTP endpoint (`AFC_EXEC_TOKEN` bearer).
+        /// Delegate each approved command to a remote `afc.exec.v1` HTTP endpoint (`AFC_EXEC_ENDPOINT` / `AFC_EXEC_TOKEN`).
         #[arg(long, conflicts_with = "exec_cmd", hide = true)]
         exec_endpoint: Option<String>,
-        /// Optional idempotent teardown endpoint (`POST`) invoked on exit when using `--exec-endpoint`.
+        /// Optional idempotent teardown endpoint (`POST`) invoked on exit when using `--exec-endpoint` (`AFC_EXEC_TEARDOWN_ENDPOINT` fallback).
         #[arg(long, requires = "exec_endpoint", hide = true)]
         exec_teardown_endpoint: Option<String>,
+        /// Optional remote working directory forwarded in `ExecGatewayRequest::cwd` (`AFC_REMOTE_CWD` fallback).
+        #[arg(
+            long,
+            conflicts_with_all = ["exec_cmd", "worktree", "read_only", "allow_paths"],
+            hide = true
+        )]
+        remote_cwd: Option<String>,
         /// Additional query attempts for retryable transport errors only (1s backoff, capped at 30s).
         #[arg(long, default_value_t = 2, hide = true)]
         retries: u32,
-        /// Optional endpoint override (validated strictly by the provider's EndpointPolicy).
+        /// Provider endpoint override.
         #[arg(long)]
         endpoint: Option<String>,
         /// Caller/run session identifier sent in `GatewayTurnRequest` (`AFC_SESSION_ID` fallback).
         #[arg(long, hide = true)]
         session_id: Option<String>,
+        /// Explicit run identifier correlated with an externally admitted run lease (`AFC_RUN_ID` fallback).
+        #[arg(long, hide = true)]
+        run_id: Option<String>,
+        /// Optional brief identifier correlated with a governed run/sandbox lease (`AFC_BRIEF_ID` fallback).
+        #[arg(long, hide = true)]
+        brief_id: Option<String>,
         /// macOS Keychain service name used when env vars are unset (read-only lookup).
         #[arg(long, default_value = DEFAULT_KEYCHAIN_SERVICE, hide = true)]
         keychain_service: String,
@@ -233,100 +287,148 @@ enum Commands {
         #[arg(long, hide = true)]
         no_keychain: bool,
 
-        /// Task prompt for the bounded `code` space agent.
+        /// Task prompt.
         task: String,
     },
-    /// Coordinate concurrent agents via an append-only shared JSONL message and path-claim board.
+    /// View a shared collaboration board.
     Board {
+        /// Board `.jsonl` path (`AFC_BOARD` or `.afc/board.jsonl` fallback).
+        #[arg(long, value_name = "PATH")]
+        board: Option<PathBuf>,
+        /// Filter messages relevant to `<NAME>`.
+        #[arg(long = "for", value_name = "NAME")]
+        for_agent: Option<String>,
+        /// Return only messages with `seq > since`.
+        #[arg(long)]
+        since: Option<u64>,
+        /// Maximum messages to show (`>= 1`).
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Emit JSON output.
+        #[arg(long)]
+        json: bool,
+        /// Print 3-line summary.
+        #[arg(short = 'q', long, conflicts_with = "json")]
+        quiet: bool,
         #[command(subcommand)]
-        action: BoardCommands,
+        action: Option<BoardCommands>,
     },
-    /// Run a complete 100% offline fixture `code` space demo in a temporary directory.
-    ///
-    /// Executes a real shell command in a temp workspace, redacts a synthetic secret,
-    /// calls structured `finish`, and prints the summary and receipts (zero live model calls).
+    /// Run an offline fixture smoke test.
     Demo {
-        /// Optional directory where the durable JSON run snapshot and JSONL event log are saved.
+        /// Directory to save the run snapshot and event log.
         #[arg(long)]
         output_dir: Option<PathBuf>,
-        /// Emit machine-readable JSON output instead of human-readable text.
+        /// Emit JSON output.
         #[arg(long)]
         json: bool,
-        /// Print only a strict 3-line summary.
+        /// Print 3-line summary.
         #[arg(short = 'q', long, conflicts_with = "json")]
         quiet: bool,
     },
-    /// Inspect a persisted AFC `RunState` JSON snapshot file.
+    /// Inspect a saved run snapshot.
     Inspect {
-        /// Path to the persisted `<run_id>.json` snapshot file.
+        /// Path to `<run_id>.json`.
         run_file: PathBuf,
-        /// Emit machine-readable JSON output.
+        /// Emit JSON output.
         #[arg(long)]
         json: bool,
-        /// Print only a strict 3-line summary.
+        /// Print 3-line summary.
         #[arg(short = 'q', long, conflicts_with = "json")]
         quiet: bool,
+    },
+    /// View account balance.
+    Account {
+        /// Account provider.
+        #[arg(long, value_enum)]
+        provider: Option<AccountProviderArg>,
+        /// Gateway base URL override.
+        #[arg(long)]
+        endpoint: Option<String>,
+        /// Throughput window.
+        #[arg(long, value_enum, default_value_t = AccountWindowArg::H24)]
+        window: AccountWindowArg,
+        /// Visibility scope.
+        #[arg(long, value_enum)]
+        scope: Option<AccountScopeArg>,
+        /// Number of recent activity items (`1..=50`).
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..=50))]
+        recent: u32,
+        /// Emit JSON output.
+        #[arg(long)]
+        json: bool,
+        /// Print 3-line summary.
+        #[arg(short = 'q', long, conflicts_with = "json")]
+        quiet: bool,
+        /// HTTP request timeout in seconds (>= 1).
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..), hide = true)]
+        timeout_secs: u64,
+        /// macOS Keychain service name used when env vars are unset (read-only lookup).
+        #[arg(long, default_value = DEFAULT_KEYCHAIN_SERVICE, hide = true)]
+        keychain_service: String,
+        /// Disable macOS Keychain credential fallback (require environment variables only).
+        #[arg(long, hide = true)]
+        no_keychain: bool,
     },
 }
 
 #[derive(Debug, Subcommand)]
 enum BoardCommands {
-    /// Append a message or finding to the shared coordination board.
+    /// Post a message or finding.
     Post {
-        /// Path to the `.jsonl` board file (falls back to `AFC_BOARD`).
+        /// Board `.jsonl` path (`AFC_BOARD` fallback).
         #[arg(long)]
         board: Option<PathBuf>,
-        /// Author agent handle (falls back to `AFC_AGENT`).
+        /// Author agent handle (`AFC_AGENT` fallback).
         #[arg(long = "as")]
         agent_name: Option<String>,
-        /// Semantic post kind (`note`, `brief`, `finding`, `verdict`, `blocker`, `finish`).
+        /// Post kind (`note`, `brief`, `finding`, `verdict`, `blocker`, `finish`).
         #[arg(long, default_value = "note")]
         kind: String,
-        /// Explicit `@recipient` mention (repeatable; `@handles` in message text are also extracted).
+        /// Explicit `@recipient` mention (repeatable).
         #[arg(long = "mention")]
         mentions: Vec<String>,
         /// Associated relative file path or glob (repeatable).
         #[arg(long = "path")]
         paths: Vec<String>,
-        /// Emit machine-readable JSON output.
+        /// Emit JSON output.
         #[arg(long)]
         json: bool,
-        /// Print compact single-line confirmation.
+        /// Print compact confirmation.
         #[arg(short = 'q', long, conflicts_with = "json")]
         quiet: bool,
         /// Message body to post.
         message: String,
     },
-    /// Read sequenced messages from the shared coordination board.
+    /// Read board messages.
     Read {
-        /// Path to the `.jsonl` board file (falls back to `AFC_BOARD`).
+        /// Board `.jsonl` path (`AFC_BOARD` fallback).
         #[arg(long)]
         board: Option<PathBuf>,
         /// Return only posts with `seq > since`.
         #[arg(long, default_value_t = 0)]
         since: u64,
-        /// Filter to posts relevant to `<NAME>` (`@<NAME>`, `@all`, or broadcast posts, excluding self).
+        /// Filter posts relevant to `<NAME>`.
         #[arg(long = "for", value_name = "NAME")]
         for_agent: Option<String>,
-        /// Maximum number of posts to return.
+        /// Maximum posts to return.
         #[arg(long, default_value_t = 100)]
         limit: usize,
-        /// Emit machine-readable JSON output.
+        /// Emit JSON output.
         #[arg(long)]
         json: bool,
         /// Print compact one-line-per-post output.
         #[arg(short = 'q', long, conflicts_with = "json")]
         quiet: bool,
     },
-    /// Atomically claim one or more relative paths/globs on the board (fails closed on peer overlap).
+    /// Claim file paths or globs.
     Claim {
-        /// Path to the `.jsonl` board file (falls back to `AFC_BOARD`).
+        /// Board `.jsonl` path (`AFC_BOARD` fallback).
         #[arg(long)]
         board: Option<PathBuf>,
-        /// Owner agent handle (falls back to `AFC_AGENT`).
+        /// Owner agent handle (`AFC_AGENT` fallback).
         #[arg(long = "as")]
         agent_name: Option<String>,
-        /// Emit machine-readable JSON output.
+        /// Emit JSON output.
         #[arg(long)]
         json: bool,
         /// Print compact confirmation.
@@ -336,29 +438,29 @@ enum BoardCommands {
         #[arg(required = true, num_args = 1..)]
         paths: Vec<String>,
     },
-    /// Release active path claims held by an agent (releases all claims for `--as` when no paths are listed).
+    /// Release active path claims.
     Release {
-        /// Path to the `.jsonl` board file (falls back to `AFC_BOARD`).
+        /// Board `.jsonl` path (`AFC_BOARD` fallback).
         #[arg(long)]
         board: Option<PathBuf>,
-        /// Owner agent handle (falls back to `AFC_AGENT`).
+        /// Owner agent handle (`AFC_AGENT` fallback).
         #[arg(long = "as")]
         agent_name: Option<String>,
-        /// Emit machine-readable JSON output.
+        /// Emit JSON output.
         #[arg(long)]
         json: bool,
         /// Print compact confirmation.
         #[arg(short = 'q', long, conflicts_with = "json")]
         quiet: bool,
-        /// Specific path patterns to release (omit to release all claims held by `--as`).
+        /// Specific path patterns to release (omit to release all for `--as`).
         paths: Vec<String>,
     },
-    /// List all currently active path claims on the board.
+    /// List active path claims.
     Claims {
-        /// Path to the `.jsonl` board file (falls back to `AFC_BOARD`).
+        /// Board `.jsonl` path (`AFC_BOARD` fallback).
         #[arg(long)]
         board: Option<PathBuf>,
-        /// Emit machine-readable JSON output.
+        /// Emit JSON output.
         #[arg(long)]
         json: bool,
         /// Print compact one-line-per-claim output.
@@ -434,6 +536,7 @@ fn build_provider_client(
         false,
         None,
         None,
+        None,
         max_output_tokens,
         retries,
         redactor,
@@ -455,6 +558,7 @@ fn build_provider_client_with_gateway_opts(
     finish_only_as_tools_list: bool,
     org_header: Option<&str>,
     alert_observer: Option<HeaderAlertCallback>,
+    billing_observer: Option<TurnBillingCallback>,
     max_output_tokens: Option<u32>,
     retries: u32,
     redactor: &SecretRedactor,
@@ -541,7 +645,8 @@ fn build_provider_client_with_gateway_opts(
                 .with_session_id_policy(SessionIdPolicy::non_empty_ascii(200))
                 .with_authority_mode(gateway_authority_mode)
                 .with_finish_only_as_tools_list(finish_only_as_tools_list)
-                .with_timeout(timeout);
+                .with_timeout(timeout)
+                .with_redactor(redactor.clone());
             if let Some(org) = org_header {
                 cfg = cfg
                     .with_header(ORG_CONTEXT_HEADER, org)
@@ -549,6 +654,9 @@ fn build_provider_client_with_gateway_opts(
             }
             if let Some(observer) = alert_observer {
                 cfg = cfg.with_header_alert_observer(ACCOUNT_ALERT_HEADER, observer);
+            }
+            if let Some(billing_cb) = billing_observer {
+                cfg = cfg.with_billing_observer(billing_cb);
             }
             if let Some(tokens) = max_output_tokens {
                 cfg = cfg.with_default_max_output_tokens(tokens);
@@ -652,6 +760,54 @@ struct RunGuardAndBoardOpts {
     agent_name: Option<String>,
 }
 
+struct LeasePlumbingOpts {
+    max_budget_cents: Option<u32>,
+    run_id: Option<String>,
+    brief_id: Option<String>,
+    remote_cwd: Option<String>,
+}
+
+fn validate_explicit_run_id(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err(
+            "--run-id (or AFC_RUN_ID) must be 1..=128 ASCII alphanumeric, '_', or '-' characters"
+                .to_string(),
+        );
+    }
+    Ok(trimmed.to_string())
+}
+
+fn format_run_lease_admission_notice(
+    lease: &AdmittedRunLease,
+    model: &str,
+    has_explicit_budget: bool,
+) -> String {
+    let mut parts = vec![lease.run_id.clone(), model.trim().to_string()];
+    if has_explicit_budget && let Some(res) = &lease.reserved {
+        parts.push(format!("budget {}", res.usd.trim()));
+    }
+    format!("[run] {}", parts.join(" · "))
+}
+
+fn format_exec_lease_admission_notice(lease: &AdmittedExecLease) -> String {
+    let backend = match (&lease.provider, &lease.tier) {
+        (Some(p), Some(t)) => Some(format!("{p}/{t}")),
+        (Some(p), None) => Some(p.clone()),
+        (None, Some(t)) => Some(t.clone()),
+        (None, None) => None,
+    };
+    match backend {
+        Some(b) => format!("[sandbox] {} · {b}", lease.lease_id),
+        None => format!("[sandbox] {}", lease.lease_id),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_live(
     provider: ProviderArg,
@@ -665,6 +821,7 @@ async fn run_live(
     max_tokens: Option<u64>,
     guards_and_board: RunGuardAndBoardOpts,
     sandbox_opts: ManagedSandboxOpts,
+    lease_plumbing: LeasePlumbingOpts,
     exec_cmd: Option<String>,
     exec_endpoint: Option<String>,
     exec_teardown_endpoint: Option<String>,
@@ -766,8 +923,47 @@ async fn run_live(
     if let Some(token) = &exec_token {
         redactor.register_secret(token.clone());
     }
-    let local_run_id =
-        matches!(provider, ProviderArg::Local(_)).then(|| uuid::Uuid::new_v4().to_string());
+    let explicit_run_id = match lease_plumbing.run_id.as_deref() {
+        Some(raw) => Some(validate_explicit_run_id(raw)?),
+        None => None,
+    };
+    let clean_brief_id = lease_plumbing
+        .brief_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let clean_remote_cwd = lease_plumbing
+        .remote_cwd
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if exec_teardown_endpoint.is_some() && exec_endpoint.is_none() {
+        return Err(
+            "--exec-teardown-endpoint (or AFC_EXEC_TEARDOWN_ENDPOINT) requires --exec-endpoint (or AFC_EXEC_ENDPOINT)"
+                .to_string(),
+        );
+    }
+    if exec_endpoint.is_some()
+        && (exec_cmd.is_some()
+            || sandbox_requested
+            || guards_and_board.worktree
+            || guards_and_board.read_only
+            || !guards_and_board.allow_paths.is_empty())
+    {
+        return Err(
+            "--exec-endpoint (or AFC_EXEC_ENDPOINT) conflicts with --exec-cmd, --sandbox, --worktree, --read-only, and --allow-path"
+                .to_string(),
+        );
+    }
+    if clean_remote_cwd.is_some() && exec_endpoint.is_none() && !sandbox_requested {
+        return Err(
+            "--remote-cwd (or AFC_REMOTE_CWD) requires --exec-endpoint or --sandbox".to_string(),
+        );
+    }
+
+    let local_run_id = matches!(provider, ProviderArg::Local(_)).then(|| {
+        explicit_run_id
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+    });
     let wire_trace = if trace_wire {
         let run_id = local_run_id
             .as_deref()
@@ -788,6 +984,12 @@ async fn run_live(
     };
 
     let is_run_lease_mode = matches!(gateway_target, Some(GatewayTargetMode::RunLease { .. }));
+    if lease_plumbing.max_budget_cents.is_some() && gateway_target.is_none() {
+        return Err(
+            "--max-budget-cents (or AFC_MAX_BUDGET_CENTS) requires --provider windstream or --provider gateway"
+                .to_string(),
+        );
+    }
     let (authority_mode, loaded_charter) =
         if is_run_lease_mode || (provider == ProviderArg::Gateway && charter_path.is_none()) {
             let preflight_charter = match charter_path.as_deref() {
@@ -815,7 +1017,7 @@ async fn run_live(
             (CharterAuthorityMode::ClientBundled, Some(charter))
         };
 
-    let reviewer = if let (Some(rev_provider), Some(rev_model)) =
+    let pending_reviewer = if let (Some(rev_provider), Some(rev_model)) =
         (reviewer_provider, reviewer_model)
     {
         let rev_provider_enum = match rev_provider {
@@ -844,33 +1046,20 @@ async fn run_live(
         if let Some(endpoint) = reviewer_endpoint {
             config.endpoint = endpoint;
         }
-        let reviewer_charter = loaded_charter
-            .clone()
-            .unwrap_or_else(|| default_live_charter(&model));
-        let reviewer = ModelCommandReviewer::new(
-            config,
-            reviewer_charter,
-            cwd.to_string_lossy(),
-            redactor.clone(),
-        )
-        .map_err(|e| {
-            format!(
-                "invalid reviewer configuration: {}",
-                redactor.redact(&e.to_string())
-            )
-        })?;
-        let reviewer = if json_output || quiet {
-            reviewer
-        } else {
-            reviewer.with_observer(|line| eprintln!("{line}"))
-        };
-        Some(Arc::new(reviewer))
+        Some(config)
     } else {
         None
     };
 
     let shared_alert_redactor = Arc::new(Mutex::new(redactor.clone()));
     let alert_observer = make_stderr_alert_observer(Arc::clone(&shared_alert_redactor));
+    let latest_turn_billing: Arc<Mutex<Option<GatewayTurnBilling>>> = Arc::new(Mutex::new(None));
+    let turn_billing_writer = Arc::clone(&latest_turn_billing);
+    let billing_observer: TurnBillingCallback = Arc::new(move |billing: &GatewayTurnBilling| {
+        if let Ok(mut guard) = turn_billing_writer.lock() {
+            *guard = Some(billing.clone());
+        }
+    });
 
     let timeout = Duration::from_secs(timeout_secs);
     let max_exec_timeout = Duration::from_secs(max_exec_timeout_secs);
@@ -934,6 +1123,9 @@ async fn run_live(
                     model: model.clone(),
                     max_steps,
                     max_output_tokens: lease_max_output_tokens,
+                    max_budget_cents: lease_plumbing.max_budget_cents,
+                    brief_id: clean_brief_id.clone(),
+                    harness: Some("afc".to_string()),
                 })
                 .await
                 .map_err(|err| {
@@ -948,6 +1140,16 @@ async fn run_live(
                 .lock()
                 .unwrap()
                 .register_secret(admitted.run_token.clone());
+            if !json_output && !quiet {
+                eprintln!(
+                    "{}",
+                    redactor.redact(&format_run_lease_admission_notice(
+                        &admitted,
+                        &model,
+                        lease_plumbing.max_budget_cents.is_some(),
+                    ))
+                );
+            }
 
             async fn abort_setup_lease(
                 client: &RunLeaseClient,
@@ -972,6 +1174,9 @@ async fn run_live(
                             ai_gateway_run_id: admitted.run_id.clone(),
                             workload_id,
                             provider: sandbox_provider,
+                            max_budget_cents: None,
+                            brief_id: clean_brief_id,
+                            harness: Some("afc".to_string()),
                         },
                     )
                     .await
@@ -991,11 +1196,17 @@ async fn run_live(
                     .lock()
                     .unwrap()
                     .register_secret(exec_lease.exec_token.clone());
+                if !json_output && !quiet {
+                    eprintln!(
+                        "{}",
+                        redactor.redact(&format_exec_lease_admission_notice(&exec_lease))
+                    );
+                }
 
                 let mut exec_cfg = ExecGatewayConfig::new(
                     exec_lease.afc_exec_endpoint,
                     lease_client.endpoint_policy().clone(),
-                    ".",
+                    clean_remote_cwd.as_deref().unwrap_or("."),
                 )
                 .with_bearer_token(exec_lease.exec_token)
                 .with_teardown_post(exec_lease.afc_teardown_endpoint)
@@ -1039,6 +1250,7 @@ async fn run_live(
                 true,
                 windstream_org.as_deref(),
                 Some(Arc::clone(&alert_observer)),
+                Some(Arc::clone(&billing_observer)),
                 max_output_tokens,
                 retries,
                 &redactor,
@@ -1068,9 +1280,10 @@ async fn run_live(
                 None,
                 session_id.as_deref(),
                 authority_mode,
-                false,
+                true,
                 windstream_org.as_deref(),
                 Some(Arc::clone(&alert_observer)),
+                Some(Arc::clone(&billing_observer)),
                 max_output_tokens,
                 retries,
                 &redactor,
@@ -1094,6 +1307,48 @@ async fn run_live(
         )?,
     };
 
+    let reviewer = if let Some(config) = pending_reviewer {
+        let reviewer_charter = loaded_charter
+            .clone()
+            .unwrap_or_else(|| default_live_charter(&model));
+        let reviewer = match ModelCommandReviewer::new(
+            config,
+            reviewer_charter,
+            cwd.to_string_lossy(),
+            redactor.clone(),
+        ) {
+            Ok(rev) => rev,
+            Err(e) => {
+                if let Some(exec) = &leased_exec_gateway {
+                    let _ = teardown_executor(exec.as_ref(), DEFAULT_TEARDOWN_TIMEOUT).await;
+                }
+                if let Some((ref client, ref lease)) = active_lease {
+                    let _ = client
+                        .complete_run(
+                            &lease.complete_endpoint,
+                            &CompleteRunLeaseRequest {
+                                state: RunSettlementState::Aborted,
+                                close_reason: "setup_failed".to_string(),
+                            },
+                        )
+                        .await;
+                }
+                return Err(format!(
+                    "invalid reviewer configuration: {}",
+                    scrub_terminal_line(&redactor.redact(&e.to_string()))
+                ));
+            }
+        };
+        let reviewer = if json_output || quiet {
+            reviewer
+        } else {
+            reviewer.with_observer(|line| eprintln!("{line}"))
+        };
+        Some(Arc::new(reviewer))
+    } else {
+        None
+    };
+
     let approval: Arc<dyn ApprovalGate> = if yes {
         Arc::new(AlwaysApprove)
     } else {
@@ -1103,7 +1358,11 @@ async fn run_live(
     let event_sink: Arc<dyn EventSink> = if json_output || quiet {
         Arc::new(NoopEventSink)
     } else {
-        Arc::new(ProgressSink::stderr(&model, effort, redactor.clone()))
+        Arc::new(
+            ProgressSink::stderr(&model, effort, redactor.clone())
+                .with_turn_billing(latest_turn_billing)
+                .with_turn_billing_remaining(lease_plumbing.max_budget_cents.is_some()),
+        )
     };
 
     let persisted_store = if let Some(dir) = &output_dir {
@@ -1206,7 +1465,9 @@ async fn run_live(
                     ));
                 }
             };
-            let mut cfg = ExecGatewayConfig::new(ep, policy, cwd.to_string_lossy().into_owned())
+            let remote_exec_cwd =
+                clean_remote_cwd.unwrap_or_else(|| cwd.to_string_lossy().into_owned());
+            let mut cfg = ExecGatewayConfig::new(ep, policy, remote_exec_cwd)
                 .with_max_timeout(max_exec_timeout)
                 .with_redactor(redactor.clone())
                 .with_header_alert_observer(ACCOUNT_ALERT_HEADER, Arc::clone(&alert_observer));
@@ -1283,7 +1544,7 @@ async fn run_live(
         .with_control(control.clone());
     if let Some((_, ref admitted)) = active_lease {
         runner = runner.with_run_id(admitted.run_id.clone());
-    } else if let Some(run_id) = local_run_id {
+    } else if let Some(run_id) = explicit_run_id.or(local_run_id) {
         runner = runner.with_run_id(run_id);
     }
     if let Some(charter) = loaded_charter {
@@ -1333,22 +1594,38 @@ async fn run_live(
         res = &mut run => res,
         sig = wait_for_termination_signal() => {
             control.cancel();
-            // Always tear down remote execution leases BEFORE settling `/complete` so the
-            // resulting Ed25519 RunReceipt seals both `line_items.model` and `line_items.execution`.
-            if guards_and_board.worktree {
-                // Do not drop the coordinator while it owns a claim or is applying a patch.
-                if let Err(err) = run.await {
-                    eprintln!("error: {}", redactor.redact(&err.to_string()));
+            // Await `&mut run` under a bounded timeout for ALL runs so ReadOnlyGuard / ScopeGuard
+            // rollbacks, `--board` path claim releases, and snapshot persistence complete cleanly,
+            // falling back to direct `teardown_executor` only if the run fails to wind down in time.
+            let cancelled_state = if guards_and_board.worktree {
+                match run.await {
+                    Ok(st) => Some(st),
+                    Err(err) => {
+                        eprintln!("error: {}", scrub_terminal_line(&redactor.redact(&err.to_string())));
+                        None
+                    }
                 }
-            } else if let Some(exec) = &signal_teardown_exec
-                && let Err(teardown_err) =
-                    teardown_executor(exec.as_ref(), DEFAULT_TEARDOWN_TIMEOUT).await
-            {
-                eprintln!(
-                    "error: afc run cancelled by {sig} (teardown failed: {})",
-                    redactor.redact(&teardown_err.to_string())
-                );
-            }
+            } else {
+                match tokio::time::timeout(DEFAULT_TEARDOWN_TIMEOUT, &mut run).await {
+                    Ok(Ok(st)) => Some(st),
+                    Ok(Err(err)) => {
+                        eprintln!("error: {}", scrub_terminal_line(&redactor.redact(&err.to_string())));
+                        None
+                    }
+                    Err(_elapsed) => {
+                        if let Some(exec) = &signal_teardown_exec
+                            && let Err(teardown_err) =
+                                teardown_executor(exec.as_ref(), DEFAULT_TEARDOWN_TIMEOUT).await
+                        {
+                            eprintln!(
+                                "error: afc run cancelled by {sig} (teardown failed: {})",
+                                scrub_terminal_line(&redactor.redact(&teardown_err.to_string()))
+                            );
+                        }
+                        None
+                    }
+                }
+            };
             if let Some((ref lease_client, ref admitted)) = active_lease {
                 let settle_req = CompleteRunLeaseRequest {
                     state: RunSettlementState::Aborted,
@@ -1360,10 +1637,20 @@ async fn run_live(
                 )
                 .await
                 {
-                    Ok(Ok(_)) => {}
+                    Ok(Ok(receipt)) => {
+                        if let Some(store) = &persisted_store {
+                            if let Some(mut st) = cancelled_state {
+                                st.run_receipt = Some(receipt);
+                                let _ = store.save_snapshot(&st).await;
+                            } else if let Ok(mut saved) = store.load_snapshot(&admitted.run_id).await {
+                                saved.run_receipt = Some(receipt);
+                                let _ = store.save_snapshot(&saved).await;
+                            }
+                        }
+                    }
                     Ok(Err(settle_err)) => eprintln!(
                         "error: run lease settlement failed after {sig}: {}",
-                        redactor.redact(&settle_err.to_string())
+                        scrub_terminal_line(&redactor.redact(&settle_err.to_string()))
                     ),
                     Err(elapsed) => {
                         eprintln!("error: run lease settlement timed out after {sig}: {elapsed}")
@@ -1457,6 +1744,15 @@ async fn run_live(
     Ok(state.status)
 }
 
+fn scrub_terminal_line(raw: &str) -> String {
+    raw.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn build_env_secret_redactor() -> SecretRedactor {
     let mut redactor = SecretRedactor::new();
     if let Ok(varlock_env) = std::env::var("__VARLOCK_ENV") {
@@ -1471,7 +1767,13 @@ fn build_env_secret_redactor() -> SecretRedactor {
         "AFC_GATEWAY_API_KEY",
         "AFC_EXEC_TOKEN",
         "WINDSTREAM_API_KEY",
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        LocalRuntime::ALL
+            .into_iter()
+            .flat_map(|r| r.token_env_vars().iter().copied()),
+    ) {
         if let Ok(val) = std::env::var(var) {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
@@ -1540,10 +1842,211 @@ fn format_board_post_line(post: &BoardPost) -> String {
     )
 }
 
-async fn run_board(action: BoardCommands) -> Result<(), String> {
+fn resolve_board_view_path(flag: Option<PathBuf>) -> Result<PathBuf, String> {
+    if let Some(p) = flag {
+        if p.as_os_str().is_empty() {
+            return Err("--board path must not be empty".to_string());
+        }
+        return Ok(p);
+    }
+    if let Some(env_val) = std::env::var("AFC_BOARD")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(PathBuf::from(env_val));
+    }
+    let default_rel = PathBuf::from(".afc/board.jsonl");
+    if default_rel.is_file() {
+        return Ok(default_rel);
+    }
+    Err("no board path specified: pass --board <PATH> or set AFC_BOARD".to_string())
+}
+
+fn format_board_view(
+    board_path: &Path,
+    participants: &BTreeSet<String>,
+    claims: &[PathClaim],
+    posts: &[BoardPost],
+    redactor: &SecretRedactor,
+) -> String {
+    let scrub = |s: &str| redactor.redact(s);
+    let mut lines = Vec::new();
+    lines.push("AFC Collaboration Board".to_string());
+    lines.push(format!(
+        "  board:            {}",
+        scrub(&board_path.display().to_string())
+    ));
+    if participants.is_empty() {
+        lines.push("  participants:     (none)".to_string());
+    } else {
+        let handles: Vec<String> = participants
+            .iter()
+            .map(|p| format!("@{}", scrub(p)))
+            .collect();
+        lines.push(format!("  participants:     {}", handles.join(", ")));
+    }
+
+    lines.push(format!("Active Claims ({})", claims.len()));
+    if claims.is_empty() {
+        lines.push("  (no active path claims)".to_string());
+    } else {
+        for claim in claims {
+            lines.push(format!(
+                "  @{} -> {} (seq #{})",
+                scrub(&claim.owner),
+                scrub(&claim.pattern),
+                claim.claimed_at_seq
+            ));
+        }
+    }
+
+    lines.push(format!("Messages ({})", posts.len()));
+    if posts.is_empty() {
+        lines.push("  (no board messages)".to_string());
+    } else {
+        for post in posts {
+            lines.push(format!("  {}", scrub(&format_board_post_line(post))));
+        }
+    }
+
+    lines.join("\n")
+}
+
+fn format_board_quiet_view(
+    board_path: &Path,
+    participants: &BTreeSet<String>,
+    claims: &[PathClaim],
+    posts: &[BoardPost],
+    redactor: &SecretRedactor,
+) -> String {
+    let scrub = |s: &str| {
+        redactor
+            .redact(s)
+            .replace("\r\n", " ")
+            .replace(['\n', '\r'], " ")
+            .trim()
+            .to_string()
+    };
+    let claim_owners: BTreeSet<String> = claims
+        .iter()
+        .map(|c| format!("@{}", scrub(&c.owner)))
+        .collect();
+    let claims_line = if claims.is_empty() {
+        "0 active".to_string()
+    } else {
+        format!(
+            "{} active ({})",
+            claims.len(),
+            claim_owners.into_iter().collect::<Vec<_>>().join(", ")
+        )
+    };
+    let messages_line = match posts.last() {
+        Some(last) => format!(
+            "{} shown (latest #{} [{}] @{})",
+            posts.len(),
+            last.seq,
+            last.kind,
+            scrub(&last.author)
+        ),
+        None => "0 shown".to_string(),
+    };
+    let part_label = if participants.len() == 1 {
+        "1 participant".to_string()
+    } else {
+        format!("{} participants", participants.len())
+    };
+    format!(
+        "board:    {} ({part_label})\nclaims:   {claims_line}\nmessages: {messages_line}",
+        scrub(&board_path.display().to_string()),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_board(
+    top_board: Option<PathBuf>,
+    top_for_agent: Option<String>,
+    top_since: Option<u64>,
+    top_limit: Option<usize>,
+    top_json: bool,
+    top_quiet: bool,
+    action: Option<BoardCommands>,
+) -> Result<(), String> {
     let redactor = build_env_secret_redactor();
+    if action.is_some() && (top_for_agent.is_some() || top_since.is_some() || top_limit.is_some()) {
+        return Err(
+            "--for, --since, and --limit before a board subcommand are only supported on the default 'afc board' view (pass filter flags after 'afc board read')"
+                .to_string(),
+        );
+    }
+    let resolve_mode = |sub_json: bool, sub_quiet: bool| -> Result<(bool, bool), String> {
+        let j = top_json || sub_json;
+        let q = top_quiet || sub_quiet;
+        if j && q {
+            return Err("cannot combine --json and -q/--quiet".to_string());
+        }
+        Ok((j, q))
+    };
+
     match action {
-        BoardCommands::Post {
+        None => {
+            let (is_json, is_quiet) = resolve_mode(false, false)?;
+            let since = top_since.unwrap_or(0);
+            let limit = top_limit.unwrap_or(50);
+            if limit == 0 {
+                return Err("--limit must be at least 1".to_string());
+            }
+            let board_path = resolve_board_view_path(top_board)?;
+            let store = FileBoardStore::with_redactor(&board_path, redactor.clone());
+            // Single point-in-time read: derive claims, participants, and filtered messages atomically.
+            let all_posts = store
+                .read_since(0, usize::MAX)
+                .await
+                .map_err(|e| scrub_terminal_line(&redactor.redact(&e.to_string())))?;
+            let claims = afc::derive_active_claims(&all_posts);
+            let mut participants = BTreeSet::new();
+            for c in &claims {
+                participants.insert(c.owner.clone());
+            }
+            for p in &all_posts {
+                participants.insert(p.author.clone());
+            }
+
+            let mut posts: Vec<BoardPost> =
+                all_posts.into_iter().filter(|p| p.seq > since).collect();
+            if let Some(target) = top_for_agent {
+                let clean_target = afc::validate_agent_name(&target).map_err(|e| e.to_string())?;
+                posts.retain(|p| p.is_relevant_to(&clean_target));
+            }
+            if posts.len() > limit {
+                let skip = posts.len() - limit;
+                posts = posts.into_iter().skip(skip).collect();
+            }
+
+            if is_json {
+                let payload = serde_json::json!({
+                    "board": board_path.display().to_string(),
+                    "participants": participants,
+                    "claims": claims,
+                    "posts": posts,
+                });
+                let out = serde_json::to_string_pretty(&payload)
+                    .map_err(|e| format!("failed to serialize board view: {e}"))?;
+                println!("{}", redactor.redact(&out));
+            } else if is_quiet {
+                println!(
+                    "{}",
+                    format_board_quiet_view(&board_path, &participants, &claims, &posts, &redactor)
+                );
+            } else {
+                println!(
+                    "{}",
+                    format_board_view(&board_path, &participants, &claims, &posts, &redactor)
+                );
+            }
+            Ok(())
+        }
+        Some(BoardCommands::Post {
             board,
             agent_name,
             kind,
@@ -1552,8 +2055,9 @@ async fn run_board(action: BoardCommands) -> Result<(), String> {
             json,
             quiet,
             message,
-        } => {
-            let board_path = resolve_board_path(board)?;
+        }) => {
+            let (is_json, is_quiet) = resolve_mode(json, quiet)?;
+            let board_path = resolve_board_path(board.or(top_board))?;
             let author = resolve_board_agent(agent_name)?;
             let parsed_kind = PostKind::from_str(&kind).map_err(|e| e.to_string())?;
             let store = FileBoardStore::with_redactor(board_path, redactor.clone());
@@ -1565,100 +2069,114 @@ async fn run_board(action: BoardCommands) -> Result<(), String> {
                         .with_paths(paths),
                 )
                 .await
-                .map_err(|e| redactor.redact(&e.to_string()))?;
-            if json {
+                .map_err(|e| scrub_terminal_line(&redactor.redact(&e.to_string())))?;
+            if is_json {
                 let out = serde_json::to_string_pretty(&post)
                     .map_err(|e| format!("failed to serialize board post: {e}"))?;
                 println!("{}", redactor.redact(&out));
-            } else if quiet {
+            } else if is_quiet {
                 println!("seq: {}", post.seq);
             } else {
-                println!("{}", format_board_post_line(&post));
+                println!(
+                    "{}",
+                    scrub_terminal_line(&redactor.redact(&format_board_post_line(&post)))
+                );
             }
             Ok(())
         }
-        BoardCommands::Read {
+        Some(BoardCommands::Read {
             board,
             since,
             for_agent,
             limit,
             json,
             quiet,
-        } => {
-            let board_path = resolve_board_path(board)?;
+        }) => {
+            let (is_json, is_quiet) = resolve_mode(json, quiet)?;
+            if limit == 0 {
+                return Err("--limit must be at least 1".to_string());
+            }
+            let board_path = resolve_board_view_path(board.or(top_board))?;
             let store = FileBoardStore::with_redactor(board_path, redactor.clone());
             let mut posts = store
-                .read_since(since, limit)
+                .read_since(since, usize::MAX)
                 .await
-                .map_err(|e| redactor.redact(&e.to_string()))?;
+                .map_err(|e| scrub_terminal_line(&redactor.redact(&e.to_string())))?;
             if let Some(target) = for_agent {
                 let clean_target = afc::validate_agent_name(&target).map_err(|e| e.to_string())?;
                 posts.retain(|p| p.is_relevant_to(&clean_target));
             }
-            if json {
+            posts.truncate(limit);
+            if is_json {
                 let out = serde_json::to_string_pretty(&posts)
                     .map_err(|e| format!("failed to serialize board posts: {e}"))?;
                 println!("{}", redactor.redact(&out));
             } else {
-                if posts.is_empty() && !quiet {
+                if posts.is_empty() && !is_quiet {
                     println!("(no board messages)");
                 }
                 for post in &posts {
-                    println!("{}", format_board_post_line(post));
+                    println!(
+                        "{}",
+                        scrub_terminal_line(&redactor.redact(&format_board_post_line(post)))
+                    );
                 }
             }
             Ok(())
         }
-        BoardCommands::Claim {
+        Some(BoardCommands::Claim {
             board,
             agent_name,
             json,
             quiet,
             paths,
-        } => {
-            let board_path = resolve_board_path(board)?;
+        }) => {
+            let (is_json, is_quiet) = resolve_mode(json, quiet)?;
+            let board_path = resolve_board_path(board.or(top_board))?;
             let owner = resolve_board_agent(agent_name)?;
             let store = FileBoardStore::with_redactor(board_path, redactor.clone());
             let claims = store
                 .claim_paths(&owner, &paths)
                 .await
-                .map_err(|e| redactor.redact(&e.to_string()))?;
-            print_claims(&claims, json, quiet, &redactor)
+                .map_err(|e| scrub_terminal_line(&redactor.redact(&e.to_string())))?;
+            print_claims(&claims, is_json, is_quiet, &redactor)
         }
-        BoardCommands::Release {
+        Some(BoardCommands::Release {
             board,
             agent_name,
             json,
             quiet,
             paths,
-        } => {
-            let board_path = resolve_board_path(board)?;
+        }) => {
+            let (is_json, is_quiet) = resolve_mode(json, quiet)?;
+            let board_path = resolve_board_path(board.or(top_board))?;
             let owner = resolve_board_agent(agent_name)?;
             let store = FileBoardStore::with_redactor(board_path, redactor.clone());
             let released = store
                 .release_claims(&owner, &paths)
                 .await
-                .map_err(|e| redactor.redact(&e.to_string()))?;
-            if json {
+                .map_err(|e| scrub_terminal_line(&redactor.redact(&e.to_string())))?;
+            if is_json {
                 println!(
                     "{}",
                     serde_json::json!({ "owner": owner, "released": released })
                 );
-            } else if quiet {
+            } else if is_quiet {
                 println!("released: {released}");
             } else {
                 println!("Released {released} claim(s) for @{owner}");
             }
             Ok(())
         }
-        BoardCommands::Claims { board, json, quiet } => {
-            let board_path = resolve_board_path(board)?;
+        Some(BoardCommands::Claims { board, json, quiet }) => {
+            let (is_json, is_quiet) = resolve_mode(json, quiet)?;
+            let board_path = resolve_board_view_path(board.or(top_board))?;
             let store = FileBoardStore::with_redactor(board_path, redactor.clone());
             let claims = store
                 .active_claims()
                 .await
-                .map_err(|e| redactor.redact(&e.to_string()))?;
-            print_claims(&claims, json, quiet, &redactor)
+                .map_err(|e| scrub_terminal_line(&redactor.redact(&e.to_string())))?;
+            print_claims(&claims, is_json, is_quiet, &redactor)
         }
     }
 }
@@ -1680,7 +2198,9 @@ fn print_claims(
         for claim in claims {
             println!(
                 "@{} -> {} (seq #{})",
-                claim.owner, claim.pattern, claim.claimed_at_seq
+                scrub_terminal_line(&redactor.redact(&claim.owner)),
+                scrub_terminal_line(&redactor.redact(&claim.pattern)),
+                claim.claimed_at_seq
             );
         }
     }
@@ -1835,18 +2355,28 @@ async fn run_demo(
 }
 
 async fn run_inspect(run_file: PathBuf, json_output: bool, quiet: bool) -> Result<(), String> {
+    let redactor = build_env_secret_redactor();
     let state = JsonRunStore::load_snapshot_from_path(&run_file)
         .await
-        .map_err(|err| format!("failed to load run snapshot {}: {err}", run_file.display()))?;
+        .map_err(|err| {
+            format!(
+                "failed to load run snapshot {}: {}",
+                run_file.display(),
+                scrub_terminal_line(&redactor.redact(&err.to_string()))
+            )
+        })?;
 
     if json_output {
-        let out = serde_json::to_string_pretty(&state)
+        let redacted_val = state
+            .to_redacted_json_value(&redactor)
             .map_err(|err| format!("failed to serialize run state: {err}"))?;
+        let out = serde_json::to_string_pretty(&redacted_val)
+            .map_err(|err| format!("failed to format run state JSON: {err}"))?;
         println!("{out}");
     } else if quiet {
-        print_quiet_summary(&state, None);
+        print_quiet_summary(&state, Some(&redactor));
     } else {
-        print_run_summary(&state, Some(run_file), None);
+        print_run_summary(&state, Some(run_file), Some(&redactor));
     }
 
     Ok(())
@@ -1858,11 +2388,7 @@ fn format_quiet_summary(state: &RunState, redactor: Option<&SecretRedactor>) -> 
             Some(r) => r.redact(text),
             None => text.to_string(),
         };
-        scrubbed
-            .replace("\r\n", " ")
-            .replace(['\n', '\r'], " ")
-            .trim()
-            .to_string()
+        scrub_terminal_line(&scrubbed)
     };
     if state.status == RunStatus::Completed
         && let Some(finish) = &state.finish
@@ -2108,10 +2634,16 @@ fn resolve_model_spec_with_env(
         }
     };
 
+    let validated_env_prov = if cli_provider.is_some() {
+        None
+    } else {
+        parse_env_prov()?
+    };
+
     if let Some((runtime, model)) = local_model(
         &raw_model,
         cli_provider,
-        env_provider.as_deref().and_then(parse_provider_name),
+        validated_env_prov,
         model_from_cli,
         cli_runtime,
         env_runtime,
@@ -2168,11 +2700,11 @@ fn resolve_model_spec_with_env(
         Some(ProviderArg::Windstream) => Some(ProviderArg::Windstream),
         Some(ProviderArg::Gateway) => Some(ProviderArg::Gateway),
         Some(_) => None,
-        None => match env_provider.as_deref().and_then(parse_provider_name) {
+        None => match validated_env_prov {
             Some(ProviderArg::Windstream) => Some(ProviderArg::Windstream),
             Some(ProviderArg::Gateway) => Some(ProviderArg::Gateway),
             Some(_) => None,
-            None if env_provider.as_deref().is_none_or(|s| s.trim().is_empty()) => {
+            None => {
                 if has_gateway_url {
                     Some(ProviderArg::Gateway)
                 } else if has_windstream_api_key {
@@ -2181,7 +2713,6 @@ fn resolve_model_spec_with_env(
                     None
                 }
             }
-            None => None,
         },
     };
 
@@ -2244,20 +2775,534 @@ fn resolve_model_spec_with_env(
     Ok((provider, wire_model, effort))
 }
 
+fn format_settlement_lines(
+    run_receipt: &serde_json::Value,
+    scrub: &dyn Fn(&str) -> String,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let total_usd = run_receipt
+        .get("total_settled")
+        .and_then(|t| t.get("usd"))
+        .and_then(serde_json::Value::as_str);
+    let state_str = run_receipt.get("state").and_then(serde_json::Value::as_str);
+    let sig_obj = run_receipt.get("signature").filter(|v| v.is_object());
+    let signed_alg = sig_obj.and_then(|s| {
+        let alg = s
+            .get("alg")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|a| !a.is_empty())?;
+        let _sig = s
+            .get("sig")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())?;
+        Some(alg)
+    });
+
+    if let Some(usd) = total_usd {
+        let mut meta = Vec::new();
+        if let Some(st) = state_str
+            && !st.eq_ignore_ascii_case("completed")
+        {
+            meta.push(scrub(st));
+        }
+        if let Some(alg) = signed_alg {
+            meta.push(format!("{} signed", scrub(alg)));
+        }
+        if meta.is_empty() {
+            lines.push(format!("  settled:          {}", scrub(usd)));
+        } else {
+            lines.push(format!(
+                "  settled:          {} ({})",
+                scrub(usd),
+                meta.join(" · ")
+            ));
+        }
+    } else if let Some(st) = state_str {
+        lines.push(format!("  state:            {}", scrub(st)));
+    }
+
+    if let Some(model_item) = run_receipt
+        .get("line_items")
+        .and_then(|li| li.get("model"))
+        .filter(|v| v.is_object())
+    {
+        let total = model_item
+            .get("total")
+            .and_then(|t| t.get("usd"))
+            .and_then(serde_json::Value::as_str);
+        let turns = model_item.get("turns").and_then(serde_json::Value::as_u64);
+
+        let turn_label = turns.map(|t| {
+            if t == 1 {
+                "1 turn".to_string()
+            } else {
+                format!("{t} turns")
+            }
+        });
+        if let Some(usd) = total {
+            match turn_label {
+                Some(t) => lines.push(format!("  model:            {} ({t})", scrub(usd))),
+                None => lines.push(format!("  model:            {}", scrub(usd))),
+            }
+        } else if let Some(t) = turn_label {
+            lines.push(format!("  model:            {t}"));
+        }
+    }
+
+    if let Some(exec_item) = run_receipt
+        .get("line_items")
+        .and_then(|li| li.get("execution"))
+        .filter(|v| v.is_object())
+    {
+        let total = exec_item
+            .get("total")
+            .and_then(|t| t.get("usd"))
+            .and_then(serde_json::Value::as_str);
+        let units_zero = exec_item
+            .get("total")
+            .and_then(|t| t.get("units"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|u| u.trim() == "0");
+        let leases = exec_item.get("leases").and_then(serde_json::Value::as_u64);
+        if !(leases == Some(0) && units_zero) {
+            let ops = exec_item
+                .get("operations")
+                .and_then(serde_json::Value::as_u64);
+            let providers: Vec<String> = exec_item
+                .get("providers")
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(scrub)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let tier = exec_item.get("tier").and_then(serde_json::Value::as_str);
+            let duration_ms = exec_item
+                .get("active_duration_ms")
+                .and_then(serde_json::Value::as_u64);
+
+            let mut meta = Vec::new();
+            if !providers.is_empty() {
+                let prov_joined = providers.join("+");
+                match tier {
+                    Some(t) => meta.push(format!("{prov_joined}/{}", scrub(t))),
+                    None => meta.push(prov_joined),
+                }
+            } else if let Some(t) = tier {
+                meta.push(scrub(t));
+            }
+            if let Some(o) = ops
+                && o > 0
+            {
+                meta.push(if o == 1 {
+                    "1 op".to_string()
+                } else {
+                    format!("{o} ops")
+                });
+            }
+            if let Some(ms) = duration_ms
+                && ms > 0
+            {
+                if ms >= 1000 {
+                    meta.push(format!("{:.2}s", ms as f64 / 1000.0));
+                } else {
+                    meta.push(format!("{ms}ms"));
+                }
+            }
+            if let Some(usd) = total {
+                if meta.is_empty() {
+                    lines.push(format!("  sandbox:          {}", scrub(usd)));
+                } else {
+                    lines.push(format!(
+                        "  sandbox:          {} ({})",
+                        scrub(usd),
+                        meta.join(" · ")
+                    ));
+                }
+            } else if !meta.is_empty() {
+                lines.push(format!("  sandbox:          {}", meta.join(" · ")));
+            }
+        }
+    }
+
+    if let Some(sha) = run_receipt
+        .get("receipt_sha256")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(format!("  run_receipt:      {}", scrub(sha)));
+    }
+
+    lines
+}
+
+fn format_account_quiet_summary(payload: &serde_json::Value, redactor: &SecretRedactor) -> String {
+    let scrub = |s: &str| {
+        redactor
+            .redact(s)
+            .replace("\r\n", " ")
+            .replace(['\n', '\r'], " ")
+            .trim()
+            .to_string()
+    };
+    let org_name = payload
+        .get("standing")
+        .and_then(|s| {
+            s.get("organization_name")
+                .or_else(|| s.get("organization_id"))
+        })
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("account");
+    let readiness = payload
+        .get("balance")
+        .and_then(|b| b.get("readiness"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown");
+    let available = payload
+        .get("balance")
+        .and_then(|b| b.get("available"))
+        .and_then(|a| a.get("usd"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("n/a");
+    let window = payload
+        .get("pulse")
+        .and_then(|p| p.get("window"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("24h");
+    let settled = payload
+        .get("pulse")
+        .and_then(|p| p.get("totals"))
+        .and_then(|t| t.get("settled"))
+        .and_then(|s| s.get("usd"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("$0.00");
+    format!(
+        "standing:  {} ({})\navailable: {}\nsettled:   {} ({})",
+        scrub(org_name),
+        scrub(readiness),
+        scrub(available),
+        scrub(settled),
+        scrub(window)
+    )
+}
+
+fn format_account_summary(payload: &serde_json::Value, redactor: &SecretRedactor) -> String {
+    let scrub = |s: &str| scrub_terminal_line(&redactor.redact(s));
+    let mut out = Vec::new();
+    out.push("AFC Account".to_string());
+
+    if let Some(st) = payload.get("standing").filter(|v| v.is_object()) {
+        let name = st
+            .get("organization_name")
+            .or_else(|| st.get("organization_id"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown");
+        let mut meta = Vec::new();
+        for key in ["plan", "viewer_role"] {
+            if let Some(val) = st.get(key).and_then(serde_json::Value::as_str) {
+                meta.push(scrub(val));
+            }
+        }
+        if let Some(scope) = st.get("scope").and_then(serde_json::Value::as_str)
+            && scope != "organization"
+        {
+            meta.push(format!("scope={}", scrub(scope)));
+        }
+        if meta.is_empty() {
+            out.push(format!("  organization:     {}", scrub(name)));
+        } else {
+            out.push(format!(
+                "  organization:     {} ({})",
+                scrub(name),
+                meta.join(" · ")
+            ));
+        }
+    }
+
+    if let Some(bal) = payload.get("balance").filter(|v| v.is_object()) {
+        let readiness = bal.get("readiness").and_then(serde_json::Value::as_str);
+        if let Some(avail) = bal.get("available").filter(|v| v.is_object())
+            && let Some(usd) = avail.get("usd").and_then(serde_json::Value::as_str)
+        {
+            match readiness {
+                Some(r) => out.push(format!("  available:        {} ({})", scrub(usd), scrub(r))),
+                None => out.push(format!("  available:        {}", scrub(usd))),
+            }
+        } else if let Some(r) = readiness {
+            out.push(format!("  readiness:        {}", scrub(r)));
+        }
+        if let Some(held) = bal.get("held").filter(|v| v.is_object())
+            && let Some(usd) = held.get("usd").and_then(serde_json::Value::as_str)
+        {
+            let non_zero = held
+                .get("units")
+                .and_then(serde_json::Value::as_str)
+                .map(|u| u.trim() != "0")
+                .unwrap_or_else(|| usd.trim() != "$0.00" && usd.trim() != "$0.0000");
+            if non_zero {
+                out.push(format!("  in_flight:        {}", scrub(usd)));
+            }
+        }
+        if let Some(ar) = bal.get("auto_reload").filter(|v| v.is_object()) {
+            let enabled = ar
+                .get("enabled")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+                || ar
+                    .get("status")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("enabled"));
+            if enabled {
+                out.push("  auto_reload:      enabled".to_string());
+            }
+        }
+    }
+
+    if let Some(pulse) = payload.get("pulse").filter(|v| v.is_object()) {
+        let win = pulse
+            .get("window")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("24h");
+        out.push(format!("Throughput ({})", scrub(win)));
+        if let Some(settled) = pulse
+            .get("totals")
+            .and_then(|t| t.get("settled"))
+            .filter(|v| v.is_object())
+            && let Some(usd) = settled.get("usd").and_then(serde_json::Value::as_str)
+        {
+            out.push(format!("  settled:          {}", scrub(usd)));
+        }
+        if let Some(surfaces) = pulse
+            .get("by_surface")
+            .and_then(serde_json::Value::as_array)
+        {
+            for item in surfaces {
+                let Some(surface) = item.get("surface").and_then(serde_json::Value::as_str) else {
+                    continue;
+                };
+                let usd = item
+                    .get("settled")
+                    .and_then(|s| s.get("usd"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("$0.00");
+                let count = item.get("count").and_then(serde_json::Value::as_u64);
+                let median = item
+                    .get("median")
+                    .and_then(|m| m.get("usd"))
+                    .and_then(serde_json::Value::as_str);
+                let label = match surface {
+                    "run" => "runs:".to_string(),
+                    "sandbox" => "sandboxes:".to_string(),
+                    other => format!("{}:", scrub(other)),
+                };
+                let mut parts = Vec::new();
+                if let Some(c) = count {
+                    parts.push(format!("{c} completed"));
+                }
+                parts.push(scrub(usd));
+                let body = parts.join(" · ");
+                match median {
+                    Some(m) => {
+                        out.push(format!("  {label:<18}{body} (median {})", scrub(m)));
+                    }
+                    None => out.push(format!("  {label:<18}{body}")),
+                }
+            }
+        }
+    }
+
+    if let Some(recent) = payload
+        .get("activity")
+        .and_then(|a| a.get("recent"))
+        .and_then(serde_json::Value::as_array)
+        .filter(|arr| !arr.is_empty())
+    {
+        out.push(format!("Recent Activity ({})", recent.len()));
+        for entry in recent {
+            let id = entry
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unknown");
+            let surface = entry
+                .get("surface")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unknown");
+            let usd = entry
+                .get("settled")
+                .and_then(|s| s.get("usd"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("n/a");
+            let target = entry
+                .get("model")
+                .and_then(serde_json::Value::as_str)
+                .map(ToOwned::to_owned)
+                .or_else(|| {
+                    let prov = entry.get("provider").and_then(serde_json::Value::as_str)?;
+                    match entry.get("tier").and_then(serde_json::Value::as_str) {
+                        Some(tier) => Some(format!("{prov}/{tier}")),
+                        None => Some(prov.to_string()),
+                    }
+                })
+                .unwrap_or_default();
+            if target.is_empty() {
+                out.push(format!(
+                    "  {} [{}] {}",
+                    scrub(id),
+                    scrub(surface),
+                    scrub(usd)
+                ));
+            } else {
+                out.push(format!(
+                    "  {} [{}] {} ({})",
+                    scrub(id),
+                    scrub(surface),
+                    scrub(usd),
+                    scrub(&target)
+                ));
+            }
+        }
+    }
+
+    out.join("\n")
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_account(
+    provider: Option<AccountProviderArg>,
+    endpoint: Option<String>,
+    window: AccountWindow,
+    scope: Option<AccountScope>,
+    recent_limit: u32,
+    timeout_secs: u64,
+    keychain_service: String,
+    no_keychain: bool,
+    json_output: bool,
+    quiet: bool,
+) -> Result<(), String> {
+    let afc_gateway_url = std::env::var("AFC_GATEWAY_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let windstream_base_url = std::env::var("WINDSTREAM_BASE_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let windstream_org = std::env::var("WINDSTREAM_ORG")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let has_ws_key = std::env::var("WINDSTREAM_API_KEY")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+
+    let selected = match provider {
+        Some(p) => p,
+        None => {
+            if afc_gateway_url.is_some() && !has_ws_key {
+                AccountProviderArg::Gateway
+            } else {
+                AccountProviderArg::Windstream
+            }
+        }
+    };
+
+    let (cred_provider, base_url) = match selected {
+        AccountProviderArg::Windstream => {
+            let url = endpoint
+                .or(windstream_base_url)
+                .unwrap_or_else(|| DEFAULT_FIRST_PARTY_BASE_URL.to_string());
+            (CredentialProvider::Windstream, url)
+        }
+        AccountProviderArg::Gateway => {
+            let url = endpoint.or(afc_gateway_url).ok_or_else(|| {
+                "afc account with --provider gateway requires AFC_GATEWAY_URL or --endpoint <BASE_URL>"
+                    .to_string()
+            })?;
+            (CredentialProvider::Gateway, url)
+        }
+    };
+
+    let cred_options = CredentialOptions {
+        keychain_service,
+        use_keychain: !no_keychain,
+    };
+    let resolved_cred = resolve_provider_credential(cred_provider, &cred_options)?;
+    let mut redactor = build_active_secret_redactor(&resolved_cred.secret);
+    if let Ok(varlock_env) = std::env::var("__VARLOCK_ENV") {
+        redactor.register_varlock_env(&varlock_env);
+    }
+
+    let shared_alert_redactor = Arc::new(Mutex::new(redactor.clone()));
+    let alert_observer = make_stderr_alert_observer(Arc::clone(&shared_alert_redactor));
+
+    let mut cfg = RunLeaseClientConfig::from_base_url(&base_url, resolved_cred.secret)
+        .map_err(|err| {
+            format!(
+                "invalid account gateway base URL configuration: {}",
+                redactor.redact(&err.to_string())
+            )
+        })?
+        .with_timeout(Duration::from_secs(timeout_secs))
+        .with_redactor(redactor.clone())
+        .with_header_alert_observer(ACCOUNT_ALERT_HEADER, alert_observer);
+    if let Some(org) = windstream_org.as_deref() {
+        cfg = cfg.with_header(ORG_CONTEXT_HEADER, org).map_err(|err| {
+            format!(
+                "invalid WINDSTREAM_ORG header: {}",
+                redactor.redact(&err.to_string())
+            )
+        })?;
+    }
+
+    let client = RunLeaseClient::new(cfg).map_err(|err| {
+        format!(
+            "failed to initialize account client: {}",
+            redactor.redact(&err.to_string())
+        )
+    })?;
+    let payload = client
+        .fetch_account(&AccountQuery {
+            scope,
+            window: Some(window),
+            recent_limit: Some(recent_limit),
+        })
+        .await
+        .map_err(|err| format!("afc account failed: {}", redactor.redact(&err.to_string())))?;
+
+    if json_output {
+        let out = serde_json::to_string_pretty(&payload)
+            .map_err(|err| format!("failed to serialize account JSON: {err}"))?;
+        println!("{}", redactor.redact(&out));
+    } else if quiet {
+        println!("{}", format_account_quiet_summary(&payload, &redactor));
+    } else {
+        println!("{}", format_account_summary(&payload, &redactor));
+    }
+    Ok(())
+}
+
 fn print_run_summary(
     state: &RunState,
     persisted_path: Option<PathBuf>,
     redactor: Option<&SecretRedactor>,
 ) {
-    let scrub = |text: &str| match redactor {
-        Some(r) => r.redact(text),
-        None => text.to_string(),
+    let scrub = |text: &str| {
+        let redacted = match redactor {
+            Some(r) => r.redact(text),
+            None => text.to_string(),
+        };
+        scrub_terminal_line(&redacted)
     };
 
     println!("AFC Run Summary");
-    println!("  run_id:           {}", state.id);
+    println!("  run_id:           {}", scrub(&state.id));
     println!("  status:           {:?}", state.status);
-    println!("  model:            {}", state.model);
+    println!("  model:            {}", scrub(&state.model));
     if let Some(effort) = state.reasoning_effort {
         println!("  reasoning_effort: {effort}");
     }
@@ -2279,21 +3324,14 @@ fn print_run_summary(
     if let Some(c) = &state.charter_receipt {
         println!(
             "  charter:          {}@{} (sha256={}) [client-bundled]",
-            c.id,
-            c.revision,
-            c.sha256.as_deref().unwrap_or("<none>")
+            scrub(&c.id),
+            scrub(&c.revision),
+            scrub(c.sha256.as_deref().unwrap_or("<none>"))
         );
     }
 
     if let Some(path) = persisted_path {
         println!("  snapshot:         {}", path.display());
-    }
-    if let Some(run_receipt) = &state.run_receipt {
-        let sha = run_receipt
-            .get("receipt_sha256")
-            .and_then(|v| v.as_str())
-            .unwrap_or("present");
-        println!("  run_receipt:      {}", scrub(sha));
     }
 
     for item in &state.items {
@@ -2302,6 +3340,16 @@ fn print_run_summary(
         {
             let compact = scrub(obs_text).trim().replace('\n', " | ");
             println!("  observation[{call_id}]: {compact}");
+        }
+    }
+
+    if let Some(run_receipt) = &state.run_receipt {
+        let settlement_lines = format_settlement_lines(run_receipt, &scrub);
+        if !settlement_lines.is_empty() {
+            println!("Settlement");
+            for line in settlement_lines {
+                println!("{line}");
+            }
         }
     }
 
@@ -2354,9 +3402,9 @@ fn print_run_summary(
         let charter_str = match &receipt.charter_receipt {
             Some(c) => format!(
                 "{}@{} (sha256={})",
-                c.id,
-                c.revision,
-                c.sha256.as_deref().unwrap_or("<none>")
+                scrub(&c.id),
+                scrub(&c.revision),
+                scrub(c.sha256.as_deref().unwrap_or("<none>"))
             ),
             None => "<none>".to_string(),
         };
@@ -2367,8 +3415,8 @@ fn print_run_summary(
         println!(
             "  step {}: model={} provider={} stop={:?} usage=[{}] charter={}",
             receipt.step,
-            receipt.model,
-            receipt.provider.as_deref().unwrap_or("unknown"),
+            scrub(&receipt.model),
+            scrub(receipt.provider.as_deref().unwrap_or("unknown")),
             receipt.stop_reason,
             usage_str,
             charter_str
@@ -2399,6 +3447,7 @@ async fn main() -> ExitCode {
             sandbox_provider,
             max_steps,
             max_tokens,
+            max_budget_cents,
             charter,
             provider,
             runtime,
@@ -2412,9 +3461,12 @@ async fn main() -> ExitCode {
             max_exec_timeout_secs,
             exec_endpoint,
             exec_teardown_endpoint,
+            remote_cwd,
             retries,
             endpoint,
             session_id,
+            run_id,
+            brief_id,
             keychain_service,
             no_keychain,
             task,
@@ -2471,6 +3523,55 @@ async fn main() -> ExitCode {
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
             });
+            let run_id = run_id.or_else(|| {
+                std::env::var("AFC_RUN_ID")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+            let brief_id = brief_id.or_else(|| {
+                std::env::var("AFC_BRIEF_ID")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+            let remote_cwd = remote_cwd.or_else(|| {
+                std::env::var("AFC_REMOTE_CWD")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+            let exec_endpoint = exec_endpoint.or_else(|| {
+                std::env::var("AFC_EXEC_ENDPOINT")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+            let exec_teardown_endpoint = exec_teardown_endpoint.or_else(|| {
+                std::env::var("AFC_EXEC_TEARDOWN_ENDPOINT")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+            let max_budget_cents = match max_budget_cents {
+                Some(cents) => Some(cents),
+                None => match std::env::var("AFC_MAX_BUDGET_CENTS")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw) => match raw.parse::<u32>().ok().filter(|&v| v >= 1) {
+                        Some(cents) => Some(cents),
+                        None => {
+                            eprintln!(
+                                "error: invalid AFC_MAX_BUDGET_CENTS value: must be an integer >= 1"
+                            );
+                            return ExitCode::FAILURE;
+                        }
+                    },
+                    None => None,
+                },
+            };
             match run_live(
                 provider,
                 wire_model,
@@ -2491,6 +3592,12 @@ async fn main() -> ExitCode {
                 ManagedSandboxOpts {
                     enabled: sandbox,
                     provider: sandbox_provider,
+                },
+                LeasePlumbingOpts {
+                    max_budget_cents,
+                    run_id,
+                    brief_id,
+                    remote_cwd,
                 },
                 exec_cmd,
                 exec_endpoint,
@@ -2520,7 +3627,15 @@ async fn main() -> ExitCode {
                 Err(err) => Err(err),
             }
         }
-        Commands::Board { action } => run_board(action).await,
+        Commands::Board {
+            board,
+            for_agent,
+            since,
+            limit,
+            json,
+            quiet,
+            action,
+        } => run_board(board, for_agent, since, limit, json, quiet, action).await,
         Commands::Demo {
             output_dir,
             json,
@@ -2531,6 +3646,38 @@ async fn main() -> ExitCode {
             json,
             quiet,
         } => run_inspect(run_file, json, quiet).await,
+        Commands::Account {
+            provider,
+            endpoint,
+            window,
+            scope,
+            recent,
+            json,
+            quiet,
+            timeout_secs,
+            keychain_service,
+            no_keychain,
+        } => {
+            let endpoint = endpoint.or_else(|| {
+                std::env::var("AFC_ENDPOINT")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+            run_account(
+                provider,
+                endpoint,
+                window.into_account_window(),
+                scope.map(AccountScopeArg::into_account_scope),
+                recent,
+                timeout_secs,
+                keychain_service,
+                no_keychain,
+                json,
+                quiet,
+            )
+            .await
+        }
     };
 
     match result {
@@ -2801,7 +3948,7 @@ mod tests {
         // Gateway mode preserves compound `<upstream>/<model>` rate-card IDs on the wire.
         let (p, m, e) = resolve_model_spec(
             Some(ProviderArg::Gateway),
-            Some("openai/gpt-5.5-high".into()),
+            Some("openai/gpt-6.1-sol-high".into()),
             None,
             false,
             None,
@@ -2809,12 +3956,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p, ProviderArg::Gateway);
-        assert_eq!(m, "openai/gpt-5.5");
+        assert_eq!(m, "openai/gpt-6.1-sol");
         assert_eq!(e, Some(ReasoningEffort::High));
 
         let (p, m, e) = resolve_model_spec(
             None,
-            Some("gateway/google/gemini-2.5-pro-low".into()),
+            Some("gateway/google/gemini-4-carbon-low".into()),
             None,
             false,
             None,
@@ -2822,7 +3969,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p, ProviderArg::Gateway);
-        assert_eq!(m, "google/gemini-2.5-pro");
+        assert_eq!(m, "google/gemini-4-carbon");
         assert_eq!(e, Some(ReasoningEffort::Low));
 
         // WINDSTREAM_API_KEY auto-selects Windstream when --provider, AFC_PROVIDER, and AFC_GATEWAY_URL are unset.
@@ -2864,7 +4011,7 @@ mod tests {
         // When AFC_GATEWAY_URL is set, generic Gateway takes precedence over WINDSTREAM_API_KEY auto-select.
         let (p, m, e) = resolve_model_spec_with_env(
             None,
-            Some("anthropic/claude-sonnet-4-6-medium".into()),
+            Some("anthropic/claude-sonnet-5-5-medium".into()),
             None,
             false,
             None,
@@ -2876,7 +4023,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p, ProviderArg::Gateway);
-        assert_eq!(m, "anthropic/claude-sonnet-4-6");
+        assert_eq!(m, "anthropic/claude-sonnet-5-5");
         assert_eq!(e, Some(ReasoningEffort::Medium));
 
         // Explicit --provider openai overrides WINDSTREAM_API_KEY auto-selection.
@@ -2905,7 +4052,7 @@ mod tests {
         // Missing endpoint fails closed.
         let err = match build_provider_client(
             ProviderArg::Gateway,
-            "openai/gpt-5.5",
+            "openai/gpt-6.1-sol",
             "gw-secret-token",
             Duration::from_secs(30),
             None,
@@ -2928,7 +4075,7 @@ mod tests {
         // Remote plain HTTP is rejected by EndpointPolicy::explicit_https_or_localhost.
         let err = match build_provider_client(
             ProviderArg::Gateway,
-            "openai/gpt-5.5",
+            "openai/gpt-6.1-sol",
             "gw-secret-token",
             Duration::from_secs(30),
             Some("http://gateway.example.test/v1/turns".into()),
@@ -2952,7 +4099,7 @@ mod tests {
         assert!(
             build_provider_client(
                 ProviderArg::Gateway,
-                "openai/gpt-5.5",
+                "openai/gpt-6.1-sol",
                 "gw-secret-token",
                 Duration::from_secs(30),
                 Some("https://gateway.example.test/v1/turns".into()),
@@ -2969,7 +4116,7 @@ mod tests {
         assert!(
             build_provider_client(
                 ProviderArg::Gateway,
-                "google/gemini-2.5-pro",
+                "google/gemini-4-carbon",
                 "gw-secret-token",
                 Duration::from_secs(30),
                 Some("http://127.0.0.1:8787/v1/turns".into()),
@@ -3162,5 +4309,58 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn default_admission_and_settlement_ux_omits_hold_and_fee_clutter() {
+        use afc::MeteredAmount;
+
+        let lease = AdmittedRunLease {
+            run_id: "airun_scale_01".to_string(),
+            run_token: "ws_run_synthetic".to_string(),
+            session_id: "sess-1".to_string(),
+            turns_endpoint: "https://example.test/v1/turns".to_string(),
+            complete_endpoint: "https://example.test/v1/runs/airun_scale_01/complete".to_string(),
+            charter_receipt: None,
+            reserved: Some(MeteredAmount {
+                units: "600000".to_string(),
+                usd: "$0.50".to_string(),
+            }),
+            surcharge: Some(MeteredAmount {
+                units: "3000".to_string(),
+                usd: "$0.0025".to_string(),
+            }),
+            price_version: Some("v1".to_string()),
+            account_readiness: Some("funded".to_string()),
+        };
+
+        assert_eq!(
+            format_run_lease_admission_notice(&lease, "google/gemini-4-hydrogen", false),
+            "[run] airun_scale_01 · google/gemini-4-hydrogen"
+        );
+        assert_eq!(
+            format_run_lease_admission_notice(&lease, "google/gemini-4-hydrogen", true),
+            "[run] airun_scale_01 · google/gemini-4-hydrogen · budget $0.50"
+        );
+
+        let model_only_receipt = serde_json::json!({
+            "state": "completed",
+            "receipt_sha256": "ee7d8463a91c4f0e8842b1d7c63a5f9012c4e8b7d6a5f4e3c2b1a09988776655",
+            "total_settled": { "units": "8278", "usd": "$0.0069" },
+            "line_items": {
+                "model": { "turns": 2, "total": { "units": "8278", "usd": "$0.0069" } },
+                "execution": { "leases": 0, "total": { "units": "0", "usd": "$0.0000" } }
+            },
+            "signature": { "alg": "Ed25519", "sig": "c2ln" }
+        });
+        let lines = format_settlement_lines(&model_only_receipt, &|s| s.to_string());
+        assert_eq!(
+            lines,
+            vec![
+                "  settled:          $0.0069 (Ed25519 signed)",
+                "  model:            $0.0069 (2 turns)",
+                "  run_receipt:      ee7d8463a91c4f0e8842b1d7c63a5f9012c4e8b7d6a5f4e3c2b1a09988776655",
+            ]
+        );
     }
 }
