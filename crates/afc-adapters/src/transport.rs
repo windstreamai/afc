@@ -48,6 +48,15 @@ fn sanitize_alert_line(raw: &str) -> String {
         .join(" ")
 }
 
+/// Replaces ASCII and Unicode control characters (`\x1b`, `\x07`, `\r`, C1 `U+0080..=U+009F`, etc.)
+/// with spaces and collapses runs so untrusted wire text cannot inject terminal escape sequences.
+pub(crate) fn sanitize_terminal_text(raw: &str) -> String {
+    sanitize_alert_line(raw)
+}
+
+/// Hard ceiling on buffered HTTP response bodies in [`ReqwestTransport`] (`16 MiB`).
+pub const MAX_TRANSPORT_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
 /// Extracts and sanitizes alert messages from a response header (supporting JSON string arrays,
 /// JSON object arrays with `message`, or plain text) and invokes `observer` for each non-empty notice.
 pub fn notify_response_alerts(
@@ -541,14 +550,38 @@ impl HttpTransport for ReqwestTransport {
                 }
             }
 
-            let body = response
-                .bytes()
-                .await
-                .map_err(|err| TransportError::Network {
+            if let Some(len) = response.content_length()
+                && len > MAX_TRANSPORT_RESPONSE_BYTES as u64
+            {
+                return Err(TransportError::Network {
                     retryable: false,
-                    message: format!("failed reading HTTP response body: {err}"),
-                })?
-                .to_vec();
+                    message: format!(
+                        "HTTP response Content-Length ({len} bytes) exceeds {MAX_TRANSPORT_RESPONSE_BYTES}-byte limit"
+                    ),
+                });
+            }
+
+            let mut response = response;
+            let mut body = Vec::new();
+            while let Some(chunk) =
+                response
+                    .chunk()
+                    .await
+                    .map_err(|err| TransportError::Network {
+                        retryable: false,
+                        message: format!("failed reading HTTP response body: {err}"),
+                    })?
+            {
+                if body.len().saturating_add(chunk.len()) > MAX_TRANSPORT_RESPONSE_BYTES {
+                    return Err(TransportError::Network {
+                        retryable: false,
+                        message: format!(
+                            "HTTP response body exceeded {MAX_TRANSPORT_RESPONSE_BYTES}-byte limit"
+                        ),
+                    });
+                }
+                body.extend_from_slice(&chunk);
+            }
 
             Ok(HttpResponse {
                 status,

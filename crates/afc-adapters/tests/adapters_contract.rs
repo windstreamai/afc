@@ -1129,3 +1129,230 @@ async fn handler_emits_structured_error_codes_not_blanket_503() {
     assert_eq!(b503.error_code, "transport_retryable");
     assert!(b503.retryable);
 }
+
+#[tokio::test]
+async fn gateway_turn_request_id_stays_identical_across_retries_and_observes_billing() {
+    use afc_adapters::{
+        GatewayTurnBilling, GatewayTurnRequest, GatewayTurnResponse, RetryModelClient, RetryPolicy,
+    };
+    use afc_core::CharterReceiptRef;
+
+    let charter = sample_charter();
+    let receipt = charter.receipt();
+
+    struct RetryTransport {
+        requests: Mutex<Vec<GatewayTurnRequest>>,
+        call_num: AtomicUsize,
+        receipt: CharterReceipt,
+    }
+
+    impl HttpTransport for RetryTransport {
+        fn send(
+            &self,
+            request: HttpRequest,
+        ) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+            let parsed: GatewayTurnRequest =
+                serde_json::from_slice(&request.body).expect("valid GatewayTurnRequest");
+            self.requests.lock().unwrap().push(parsed.clone());
+            let idx = self.call_num.fetch_add(1, Ordering::SeqCst);
+            let resp = if idx == 0 {
+                HttpResponse::json(
+                    503,
+                    &json!({
+                        "contract_version": CONTRACT_VERSION,
+                        "error_code": "transport_retryable",
+                        "message": "temporary upstream timeout",
+                        "retryable": true
+                    }),
+                )
+            } else {
+                let body = GatewayTurnResponse {
+                    contract_version: CONTRACT_VERSION.to_string(),
+                    model: parsed.model,
+                    confirmed_model: None,
+                    provider: "mock".to_string(),
+                    stop_reason: StopReason::Completed,
+                    items: vec![TurnItem::ToolCall {
+                        call_id: format!("c_{idx}"),
+                        tool: CodeToolCall::Exec {
+                            command: "ls".to_string(),
+                            timeout_secs: None,
+                        },
+                    }],
+                    usage: None,
+                    request_id: format!("srv_{idx}"),
+                    charter_receipt: CharterReceiptRef {
+                        id: self.receipt.id.clone(),
+                        revision: self.receipt.revision.clone(),
+                        sha256: Some(self.receipt.sha256.clone()),
+                    },
+                    billing: Some(GatewayTurnBilling {
+                        turn_cogs: Some(afc_adapters::MeteredAmount {
+                            units: "2400".to_string(),
+                            usd: "$0.0020".to_string(),
+                        }),
+                        run_spent: Some(afc_adapters::MeteredAmount {
+                            units: "5400".to_string(),
+                            usd: "$0.0045".to_string(),
+                        }),
+                        run_remaining: Some(afc_adapters::MeteredAmount {
+                            units: "594600".to_string(),
+                            usd: "$0.4955".to_string(),
+                        }),
+                    }),
+                };
+                HttpResponse::json(200, &serde_json::to_value(&body).unwrap())
+            };
+            Box::pin(async move { Ok(resp) })
+        }
+    }
+
+    let observed_billing: Arc<Mutex<Vec<GatewayTurnBilling>>> = Arc::new(Mutex::new(Vec::new()));
+    let billing_clone = Arc::clone(&observed_billing);
+    let transport = Arc::new(RetryTransport {
+        requests: Mutex::new(Vec::new()),
+        call_num: AtomicUsize::new(0),
+        receipt,
+    });
+    let cfg = GatewayConfig::new(
+        "https://gateway.acme.example/v1/turns",
+        EndpointPolicy::https_hosts(["gateway.acme.example"]),
+        "tok-123",
+        "sess-retry-dedup",
+    )
+    .with_billing_observer(Arc::new(move |b| {
+        billing_clone.lock().unwrap().push(b.clone());
+    }));
+    let adapter = Arc::new(GatewayAdapter::with_transport(cfg, transport.clone()).unwrap());
+    let retrying =
+        RetryModelClient::new(adapter, RetryPolicy::new(2)).with_sleeper(|_| Box::pin(async {}));
+
+    // Step 1: initial attempt hits 503, retry succeeds -> both attempts MUST share request_id!
+    let mut req = sample_request("model-alpha", None, Some(ReasoningEffort::Low));
+    retrying
+        .query(&req)
+        .await
+        .expect("step 1 succeeds on retry");
+
+    // Step 2: history grows -> MUST produce a new request_id!
+    req.items.push(TurnItem::ToolCall {
+        call_id: "c_1".to_string(),
+        tool: CodeToolCall::Exec {
+            command: "ls".to_string(),
+            timeout_secs: None,
+        },
+    });
+    req.items.push(TurnItem::ToolResult {
+        call_id: "c_1".to_string(),
+        output: json!({ "output": "README.md\n", "exit_code": 0, "timed_out": false }),
+    });
+    retrying.query(&req).await.expect("step 2 succeeds");
+
+    let recorded = transport.requests.lock().unwrap();
+    assert_eq!(recorded.len(), 3);
+    let step1_attempt1_id = recorded[0].request_id.as_deref().expect("request_id sent");
+    let step1_attempt2_id = recorded[1].request_id.as_deref().expect("request_id sent");
+    let step2_id = recorded[2].request_id.as_deref().expect("request_id sent");
+    assert_eq!(
+        step1_attempt1_id, step1_attempt2_id,
+        "retried turn must preserve identical request_id to prevent double-billing"
+    );
+    assert_ne!(
+        step1_attempt1_id, step2_id,
+        "subsequent step must generate a distinct request_id"
+    );
+
+    let billings = observed_billing.lock().unwrap();
+    assert_eq!(billings.len(), 2);
+    assert_eq!(billings[0].turn_cogs.as_ref().unwrap().usd, "$0.0020");
+    assert_eq!(billings[0].run_spent.as_ref().unwrap().usd, "$0.0045");
+
+    // A separate GatewayAdapter instance sharing the same `session_id` must NOT collide on Step 1!
+    let cfg_second = GatewayConfig::new(
+        "https://gateway.acme.example/v1/turns",
+        EndpointPolicy::https_hosts(["gateway.acme.example"]),
+        "tok-123",
+        "sess-retry-dedup",
+    );
+    let adapter_second = GatewayAdapter::with_transport(cfg_second, transport.clone()).unwrap();
+    let fresh_step1 = sample_request("model-alpha", None, Some(ReasoningEffort::Low));
+    let second_env: GatewayTurnRequest =
+        serde_json::from_slice(&adapter_second.encode_envelope(&fresh_step1).unwrap()).unwrap();
+    assert_ne!(
+        second_env.request_id.as_deref(),
+        Some(step1_attempt1_id),
+        "separate adapter runs sharing a session_id must generate distinct turn request_ids"
+    );
+}
+
+#[tokio::test]
+async fn gateway_adapter_preserves_usage_via_rejected_response_on_200_validation_failure() {
+    use afc_adapters::GatewayTurnResponse;
+    use afc_core::CharterReceiptRef;
+
+    let charter = sample_charter();
+    let receipt = charter.receipt();
+
+    struct Truncated200Transport {
+        receipt: CharterReceipt,
+    }
+
+    impl HttpTransport for Truncated200Transport {
+        fn send(
+            &self,
+            _request: HttpRequest,
+        ) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+            let body = GatewayTurnResponse {
+                contract_version: CONTRACT_VERSION.to_string(),
+                model: "model-alpha".to_string(),
+                confirmed_model: None,
+                provider: "mock".to_string(),
+                stop_reason: StopReason::MaxTokens,
+                items: vec![TurnItem::AssistantText {
+                    text: "truncated mid-turn".to_string(),
+                    phase: None,
+                }],
+                usage: Some(TokenUsage {
+                    input_tokens: 400,
+                    output_tokens: 2048,
+                    total_tokens: Some(2448),
+                    cached_input_tokens: None,
+                    reasoning_tokens: None,
+                }),
+                request_id: "srv_trunc_200".to_string(),
+                charter_receipt: CharterReceiptRef {
+                    id: self.receipt.id.clone(),
+                    revision: self.receipt.revision.clone(),
+                    sha256: Some(self.receipt.sha256.clone()),
+                },
+                billing: None,
+            };
+            let resp = HttpResponse::json(200, &serde_json::to_value(&body).unwrap());
+            Box::pin(async move { Ok(resp) })
+        }
+    }
+
+    let cfg = GatewayConfig::new(
+        "https://gateway.acme.example/v1/turns",
+        EndpointPolicy::https_hosts(["gateway.acme.example"]),
+        "tok-123",
+        "sess-trunc-200",
+    );
+    let adapter =
+        GatewayAdapter::with_transport(cfg, Arc::new(Truncated200Transport { receipt })).unwrap();
+    let req = sample_request("model-alpha", None, None);
+    let err = adapter
+        .query(&req)
+        .await
+        .expect_err("truncated 200 response must fail closed");
+    assert_eq!(err.error_code(), "incomplete_response");
+    let AfcError::RejectedResponse { response, source } = err else {
+        panic!("expected RejectedResponse preserving usage, got: {err:?}");
+    };
+    assert!(
+        response.items.is_empty(),
+        "rejected items must never be executable"
+    );
+    assert_eq!(response.usage.unwrap().total_tokens, Some(2448));
+    assert!(matches!(*source, AfcError::IncompleteResponse { .. }));
+}

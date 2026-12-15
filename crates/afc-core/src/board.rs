@@ -657,10 +657,23 @@ impl FileBoardStore {
     }
 
     fn load_all_unlocked(&self) -> AfcResult<Vec<BoardPost>> {
+        const MAX_BOARD_FILE_BYTES: u64 = 16 * 1024 * 1024;
         if !self.path.exists() {
             return Ok(Vec::new());
         }
         let file = OpenOptions::new().read(true).open(&self.path)?;
+        if let Ok(meta) = file.metadata()
+            && meta.len() > MAX_BOARD_FILE_BYTES
+        {
+            return Err(AfcError::BudgetExceeded {
+                actual_bytes: usize::try_from(meta.len()).unwrap_or(usize::MAX),
+                max_bytes: MAX_BOARD_FILE_BYTES as usize,
+                message: format!(
+                    "board JSONL file {} exceeds 16 MiB safety ceiling",
+                    self.path.display()
+                ),
+            });
+        }
         let reader = BufReader::new(file);
         let mut posts = Vec::new();
         for (idx, line) in reader.lines().enumerate() {

@@ -1366,6 +1366,48 @@ fn cli_board_subcommand_post_claim_read_release_and_redaction_offline() {
         .output()
         .unwrap();
     assert!(claim_w2_after.status.success());
+
+    // 5. Bare `afc board` renders a unified collaboration board view (human, `-q`, and `--json`).
+    let view_human = afc_bin()
+        .args(["board", "--board", board])
+        .output()
+        .unwrap();
+    assert!(view_human.status.success());
+    let view_text = String::from_utf8_lossy(&view_human.stdout);
+    assert!(view_text.contains("AFC Collaboration Board"), "{view_text}");
+    assert!(
+        view_text.contains("participants:     @coordinator, @worker-1, @worker-2"),
+        "{view_text}"
+    );
+    assert!(view_text.contains("Active Claims (1)"), "{view_text}");
+    assert!(
+        view_text.contains("@worker-2 -> crates/auth/src/token.rs"),
+        "{view_text}"
+    );
+    assert!(view_text.contains("Messages ("), "{view_text}");
+
+    let view_quiet = afc_bin()
+        .args(["board", "--board", board, "-q"])
+        .output()
+        .unwrap();
+    assert!(view_quiet.status.success());
+    let quiet_lines: Vec<&str> = std::str::from_utf8(&view_quiet.stdout)
+        .unwrap()
+        .lines()
+        .collect();
+    assert_eq!(quiet_lines.len(), 3, "{quiet_lines:?}");
+    assert!(quiet_lines[0].starts_with("board:    "));
+    assert_eq!(quiet_lines[1], "claims:   1 active (@worker-2)");
+    assert!(quiet_lines[2].starts_with("messages: "));
+
+    let view_json = afc_bin()
+        .args(["board", "--board", board, "--json"])
+        .output()
+        .unwrap();
+    assert!(view_json.status.success());
+    let view_val: serde_json::Value = serde_json::from_slice(&view_json.stdout).unwrap();
+    assert_eq!(view_val["claims"].as_array().unwrap().len(), 1);
+    assert!(!view_val["posts"].as_array().unwrap().is_empty());
 }
 
 #[test]

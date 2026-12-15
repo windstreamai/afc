@@ -17,9 +17,10 @@ use afc_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::gateway::append_billing_url_on_402;
 use crate::transport::{
     EndpointPolicy, HeaderAlertCallback, HttpRequest, HttpTransport, ReqwestTransport,
-    TransportError, notify_response_alerts, validate_http_header,
+    TransportError, notify_response_alerts, sanitize_terminal_text, validate_http_header,
 };
 
 /// Wire contract identifier for remote command execution (`afc.exec.v1`).
@@ -221,15 +222,16 @@ impl ExecGateway {
 
     /// Creates an `ExecGateway` with an injectable [`HttpTransport`] (for offline contract tests).
     pub fn with_transport(
-        config: ExecGatewayConfig,
+        mut config: ExecGatewayConfig,
         transport: Arc<dyn HttpTransport>,
     ) -> AfcResult<Self> {
-        config
+        let validated_ep = config
             .endpoint_policy
             .validate(&config.endpoint)
             .map_err(map_transport_error)?;
+        config.endpoint = validated_ep.to_string();
         if let Some(teardown_ep) = &config.teardown_endpoint {
-            config
+            let validated_td = config
                 .endpoint_policy
                 .validate(teardown_ep)
                 .map_err(map_transport_error)?;
@@ -239,6 +241,7 @@ impl ExecGateway {
                     config.teardown_method
                 )));
             }
+            config.teardown_endpoint = Some(validated_td.to_string());
         }
         if config.cwd.trim().is_empty() {
             return Err(AfcError::InvalidProtocol(
@@ -289,6 +292,11 @@ impl CommandExecutor for ExecGateway {
         command: &str,
         timeout_secs: Option<u64>,
     ) -> AfcResult<Observation> {
+        if self.torn_down.load(Ordering::SeqCst) {
+            return Err(AfcError::Execution(
+                "cannot execute command after exec gateway teardown".to_string(),
+            ));
+        }
         if command.contains('\0') {
             return Ok(Observation {
                 output: "command rejected: NUL byte (\\0) is not permitted in shell command arguments; use escape sequences (e.g. \\x00) instead".to_string(),
@@ -347,9 +355,39 @@ impl CommandExecutor for ExecGateway {
         }
 
         if !(200..300).contains(&resp.status) {
-            let snippet = self
-                .redactor
-                .redact_and_truncate(&String::from_utf8_lossy(&resp.body), 512);
+            if matches!(resp.status, 402 | 413) {
+                let parsed = serde_json::from_slice::<serde_json::Value>(&resp.body).ok();
+                let raw_msg = parsed
+                    .as_ref()
+                    .and_then(|v| v.get("message").and_then(serde_json::Value::as_str))
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| {
+                        let text = String::from_utf8_lossy(&resp.body);
+                        let trimmed = text.trim();
+                        if trimmed.is_empty() {
+                            format!("exec gateway returned HTTP {}", resp.status)
+                        } else {
+                            trimmed.to_string()
+                        }
+                    });
+                let base_msg = self
+                    .redactor
+                    .redact_and_truncate(&sanitize_terminal_text(&raw_msg), 512);
+                let billing_url = parsed
+                    .as_ref()
+                    .and_then(|v| v.get("billing_url").and_then(serde_json::Value::as_str));
+                let message =
+                    append_billing_url_on_402(resp.status, base_msg, billing_url, &self.redactor);
+                return Err(AfcError::BudgetExceeded {
+                    actual_bytes: 0,
+                    max_bytes: 0,
+                    message,
+                });
+            }
+            let snippet = self.redactor.redact_and_truncate(
+                &sanitize_terminal_text(&String::from_utf8_lossy(&resp.body)),
+                512,
+            );
             if matches!(resp.status, 401 | 403) {
                 return Err(AfcError::Unauthorized(format!(
                     "exec gateway returned HTTP {}: {snippet}",

@@ -878,6 +878,7 @@ async fn tool_choice_finish_only_wire_encoding_across_all_adapters_and_gateway()
     let wire_json = serde_json::to_string(&GatewayTurnRequest {
         contract_version: afc::core::CONTRACT_VERSION.to_string(),
         session_id: "sess-1".into(),
+        request_id: None,
         model: "gemini-4-hydrogen".into(),
         channels: req.channels,
         items: req.items,

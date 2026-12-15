@@ -240,6 +240,7 @@ pub fn build_active_secret_redactor(active_secret: &str) -> SecretRedactor {
         "ANTHROPIC_API_KEY",
         "AFC_GATEWAY_TOKEN",
         "AFC_GATEWAY_API_KEY",
+        "AFC_EXEC_TOKEN",
         "WINDSTREAM_API_KEY",
     ]
     .into_iter()

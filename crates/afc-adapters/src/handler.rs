@@ -506,6 +506,7 @@ where
                 revision: receipt.revision,
                 sha256: Some(receipt.sha256),
             },
+            billing: None,
         };
 
         let value =
@@ -565,6 +566,7 @@ fn structured_error(
         error_code: error_code.to_string(),
         message: message.into(),
         retryable,
+        billing_url: None,
     };
     let value = serde_json::to_value(&body).expect("GatewayErrorBody serialization valid");
     HttpResponse::json(status, &value)
