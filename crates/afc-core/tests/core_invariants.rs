@@ -667,6 +667,8 @@ async fn approval_denial_correlates_every_unexecuted_call_in_batch() {
     .unwrap();
 
     assert_eq!(state.status, RunStatus::Denied);
+    assert_eq!(state.error_code.as_deref(), Some("command_denied"));
+    assert!(state.error.is_some());
     assert_eq!(executor.commands(), vec!["echo first".to_string()]);
 
     // History MUST remain 100% protocol-valid with correlated ToolResults for all 3 call_ids.
@@ -1067,9 +1069,18 @@ async fn agent_records_receipt_before_failing_on_incomplete_response() {
     ));
     let persisted = store.latest_snapshot().unwrap();
     assert_eq!(persisted.status, RunStatus::Failed);
+    assert_eq!(persisted.error_code.as_deref(), Some("incomplete_response"));
     assert_eq!(persisted.receipts.len(), 1);
     assert_eq!(persisted.receipts[0].stop_reason, StopReason::MaxTokens);
     assert!(persisted.receipts[0].usage.is_some());
+    assert!(matches!(
+        store.events().last().map(|r| &r.event),
+        Some(AgentEvent::RunFinished {
+            status: RunStatus::Failed,
+            error_code: Some(code),
+            ..
+        }) if code == "incomplete_response"
+    ));
 }
 
 #[tokio::test]
@@ -1220,6 +1231,15 @@ async fn agent_reaches_step_limit_cleanly_when_max_steps_exhausted() {
     .await
     .unwrap();
     assert_eq!(state.status, RunStatus::LimitReached);
+    assert_eq!(state.error_code.as_deref(), Some("step_limit_reached"));
+    assert!(
+        state
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("step limit reached")),
+        "expected step limit diagnostic, got {:?}",
+        state.error
+    );
     assert_eq!(state.steps, 1);
     assert!(validate_history(&state.items).is_ok());
 }

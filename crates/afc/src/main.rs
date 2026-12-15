@@ -2419,9 +2419,13 @@ fn format_quiet_summary(state: &RunState, redactor: Option<&SecretRedactor>) -> 
             .map(line)
             .filter(|e| !e.is_empty())
             .unwrap_or_else(|| "run ended without finish".to_string());
+        let status_line = match state.error_code.as_deref().map(line) {
+            Some(code) if !code.is_empty() => format!("{:?} ({code})", state.status),
+            _ => format!("{:?}", state.status),
+        };
         format!(
-            "status: {:?}\nerror:  {error}\nsteps:  {}",
-            state.status, state.steps
+            "status: {status_line}\nerror:  {error}\nsteps:  {}",
+            state.steps
         )
     }
 }
@@ -3379,9 +3383,14 @@ fn print_run_summary(
         }
     }
 
-    if let Some(err) = &state.error {
+    if state.error_code.is_some() || state.error.is_some() {
         println!("Error");
-        println!("  message:          {}", scrub(err));
+        if let Some(code) = &state.error_code {
+            println!("  code:             {}", scrub(code));
+        }
+        if let Some(err) = &state.error {
+            println!("  message:          {}", scrub(err));
+        }
     }
 
     if !state.reviews.is_empty() {
@@ -4222,6 +4231,7 @@ mod tests {
                 verification: format!("checked {secret}\nok"),
                 changed_files: vec![format!("src/{secret}.rs")],
             }),
+            error_code: None,
             error: None,
             worktree: None,
             run_receipt: None,

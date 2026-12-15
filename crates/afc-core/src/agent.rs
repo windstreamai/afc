@@ -643,6 +643,7 @@ async fn run_and_publish(
             Ok(()) => state.status = RunStatus::Completed,
             Err(AfcError::Cancelled(msg)) => {
                 state.status = RunStatus::Cancelled;
+                state.error_code = Some("cancelled".to_string());
                 state.error = Some(msg);
                 result = Ok(());
             }
@@ -665,6 +666,7 @@ async fn run_and_publish(
         if state.status != RunStatus::Cancelled {
             state.status = RunStatus::Failed;
         }
+        state.error_code = Some(err.error_code().to_string());
         state.error = Some(err.to_string());
     }
     if let Some(board) = board {
@@ -673,9 +675,19 @@ async fn run_and_publish(
             && let Err(err) = posted
         {
             state.status = RunStatus::Failed;
+            state.error_code = Some(err.error_code().to_string());
             state.error = Some(err.to_string());
             result = Err(err);
         }
+    }
+    if state.error_code.is_none() {
+        state.error_code = match state.status {
+            RunStatus::Denied => Some("command_denied".to_string()),
+            RunStatus::LimitReached => Some("step_limit_reached".to_string()),
+            RunStatus::Cancelled => Some("cancelled".to_string()),
+            RunStatus::Failed => Some("failed".to_string()),
+            RunStatus::Running | RunStatus::Completed => None,
+        };
     }
     let published = publish_terminal(&state, effects, &mut event_seq).await;
     result.and(published).map(|()| state)
@@ -695,6 +707,7 @@ async fn publish_terminal(
             run_id: state.id.clone(),
             status: state.status,
             steps: state.steps,
+            error_code: state.error_code.clone(),
             error: state.error.clone(),
             worktree: state.worktree.clone(),
         },
@@ -789,6 +802,7 @@ async fn start_run(
         reviews: Vec::new(),
         finish: None,
         worktree: detached.then(WorktreeOutcome::default),
+        error_code: None,
         error: None,
         run_receipt: None,
     };
@@ -1170,6 +1184,11 @@ async fn run_steps(
 
                     if !approved {
                         state.status = RunStatus::Denied;
+                        state.error_code = Some("command_denied".to_string());
+                        if state.error.is_none() {
+                            state.error =
+                                Some("command execution denied by approval gate".to_string());
+                        }
                         break;
                     }
 
@@ -1315,6 +1334,13 @@ async fn run_steps(
 
     if state.status == RunStatus::Running {
         state.status = RunStatus::LimitReached;
+        state.error_code = Some("step_limit_reached".to_string());
+        if state.error.is_none() {
+            state.error = Some(format!(
+                "step limit reached ({} of {} steps)",
+                state.steps, options.max_steps
+            ));
+        }
     }
 
     Ok(())

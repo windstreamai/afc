@@ -536,7 +536,24 @@ fn cli_inspect_quiet_handles_completed_and_failed_snapshots() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_three_lines(&stdout, ["status: ", "error:  ", "steps:  "]);
     let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[0], "status: Failed");
     assert_eq!(lines[1], "error:  boom second line third");
+
+    // Structured error_code is surfaced in quiet status line without adding extra lines.
+    value["error_code"] = serde_json::json!("budget_exceeded");
+    let coded = tmp.path().join("failed-coded.json");
+    std::fs::write(&coded, serde_json::to_string(&value).unwrap()).unwrap();
+    let coded_out = afc_bin()
+        .args(["inspect", coded.to_str().unwrap(), "-q"])
+        .output()
+        .expect("inspect coded failed");
+    assert!(coded_out.status.success());
+    let coded_stdout = String::from_utf8_lossy(&coded_out.stdout);
+    assert_three_lines(&coded_stdout, ["status: ", "error:  ", "steps:  "]);
+    assert_eq!(
+        coded_stdout.lines().next(),
+        Some("status: Failed (budget_exceeded)")
+    );
 
     // Multiline finish fields collapse to single lines and empty changed_files prints "none".
     let mut multiline: serde_json::Value =
