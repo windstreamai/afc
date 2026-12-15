@@ -64,11 +64,7 @@ impl ModelReviewerConfig {
             endpoint: endpoint.into(),
             endpoint_policy,
             effort: None,
-            supported_efforts: vec![
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-            ],
+            supported_efforts: ReasoningEffort::ALL.to_vec(),
             timeout: Duration::from_secs(120),
             retries: RetryPolicy::default(),
         }
@@ -115,14 +111,23 @@ impl ModelCommandReviewer {
                 "reviewer model and credential must be non-empty".into(),
             ));
         }
-        if let Some(effort) = config.effort
-            && !config.supported_efforts.contains(&effort)
-        {
-            return Err(AfcError::UnsupportedReasoningEffort {
-                effort,
-                adapter: "reviewer".into(),
-                reason: "configured reviewer does not support effort".into(),
-            });
+        if let Some(effort) = config.effort {
+            let model_supported = match config.provider {
+                ReviewerProvider::Anthropic => {
+                    crate::anthropic::model_supports_effort(&config.model, effort)
+                }
+                ReviewerProvider::Openai => {
+                    crate::openai::model_supports_effort(&config.model, effort)
+                }
+                ReviewerProvider::Gemini => true,
+            };
+            if !config.supported_efforts.contains(&effort) || !model_supported {
+                return Err(AfcError::UnsupportedReasoningEffort {
+                    effort,
+                    adapter: "reviewer".into(),
+                    reason: "configured reviewer does not support effort".into(),
+                });
+            }
         }
         config.endpoint = match config.provider {
             ReviewerProvider::Openai | ReviewerProvider::Anthropic => config

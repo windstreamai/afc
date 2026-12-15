@@ -1230,11 +1230,17 @@ fn reasoning_effort_roundtrips_display_and_from_str() {
         ReasoningEffort::Low,
         ReasoningEffort::Medium,
         ReasoningEffort::High,
+        ReasoningEffort::XHigh,
     ] {
         let s = effort.to_string();
         let parsed: ReasoningEffort = s.parse().unwrap();
         assert_eq!(parsed, effort);
+        let serialized = serde_json::to_string(&effort).unwrap();
+        assert_eq!(serialized, format!("\"{s}\""));
+        let deserialized: ReasoningEffort = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(deserialized, effort);
     }
+    assert_eq!(ReasoningEffort::XHigh.as_str(), "xhigh");
     assert!(matches!(
         "extreme".parse::<ReasoningEffort>(),
         Err(AfcError::InvalidProtocol(_))

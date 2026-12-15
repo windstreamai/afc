@@ -108,6 +108,46 @@ fn thinking_efforts_and_unsupported_fail_closed() {
             Err(AfcError::UnsupportedReasoningEffort { .. })
         ));
     }
+
+    // `xhigh` uses adaptive thinking + output_config.effort on 4.7+ and 5.x models.
+    for model in ["claude-opus-4-7", "claude-sonnet-5-5", "claude-opus-5-5"] {
+        let mut r = request();
+        r.model = model.into();
+        r.reasoning_effort = Some(ReasoningEffort::XHigh);
+        let b = encode_anthropic_request(&r, &AnthropicWireOptions::default()).unwrap();
+        assert_eq!(b["thinking"], json!({"type": "adaptive"}));
+        assert_eq!(b["output_config"], json!({"effort": "xhigh"}));
+    }
+
+    // Pre-4.7 models (4.6 adaptive and legacy budget_tokens models) reject `xhigh` fail-closed.
+    for model in [
+        "claude-opus-4-6",
+        "claude-sonnet-4-6-20260201",
+        "claude-haiku-4-5-20251001",
+        "claude-3-7-sonnet-latest",
+    ] {
+        let mut r = request();
+        r.model = model.into();
+        r.reasoning_effort = Some(ReasoningEffort::XHigh);
+        assert!(
+            matches!(
+                encode_anthropic_request(&r, &AnthropicWireOptions::default()),
+                Err(AfcError::UnsupportedReasoningEffort {
+                    effort: ReasoningEffort::XHigh,
+                    ..
+                })
+            ),
+            "expected pre-4.7 model '{model}' to reject xhigh"
+        );
+    }
+
+    // 4.6 models continue to support Low..High with adaptive thinking.
+    let mut r46 = request();
+    r46.model = "claude-sonnet-4-6".into();
+    r46.reasoning_effort = Some(ReasoningEffort::High);
+    let b46 = encode_anthropic_request(&r46, &AnthropicWireOptions::default()).unwrap();
+    assert_eq!(b46["thinking"], json!({"type": "adaptive"}));
+    assert_eq!(b46["output_config"], json!({"effort": "high"}));
 }
 #[test]
 fn decoder_failures() {

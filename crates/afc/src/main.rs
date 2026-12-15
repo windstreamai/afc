@@ -83,6 +83,8 @@ enum EffortArg {
     Low,
     Medium,
     High,
+    #[value(name = "xhigh")]
+    XHigh,
     None,
 }
 
@@ -92,6 +94,7 @@ impl EffortArg {
             Self::Low => Some(ReasoningEffort::Low),
             Self::Medium => Some(ReasoningEffort::Medium),
             Self::High => Some(ReasoningEffort::High),
+            Self::XHigh => Some(ReasoningEffort::XHigh),
             Self::None => Option::None,
         }
     }
@@ -2464,7 +2467,9 @@ fn infer_provider_from_model(model: &str) -> Option<ProviderArg> {
 
 fn split_effort_suffix(model: &str) -> (&str, Option<Option<ReasoningEffort>>) {
     let lower = model.to_ascii_lowercase();
+    // Match `-xhigh` before `-high` so `<model>-xhigh` never strips to `<model>-x`.
     for (suffix, eff) in [
+        ("-xhigh", Some(ReasoningEffort::XHigh)),
         ("-low", Some(ReasoningEffort::Low)),
         ("-medium", Some(ReasoningEffort::Medium)),
         ("-high", Some(ReasoningEffort::High)),
@@ -3833,7 +3838,21 @@ mod tests {
         assert_eq!(m, "gemini-4-carbon");
         assert_eq!(e, Some(ReasoningEffort::Medium));
 
-        // `-high`, `-low`, `-medium`, `-none` suffixes extract effort cleanly.
+        // `-xhigh`, `-high`, `-low`, `-medium`, `-none` suffixes extract effort cleanly
+        // (`-xhigh` must match before `-high`).
+        let (p, m, e) = resolve_model_spec(
+            None,
+            Some("gemini-4-neon-xhigh".into()),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(p, ProviderArg::Gemini);
+        assert_eq!(m, "gemini-4-neon");
+        assert_eq!(e, Some(ReasoningEffort::XHigh));
+
         let (p, m, e) = resolve_model_spec(
             None,
             Some("gemini-4-carbon-high".into()),
@@ -4018,6 +4037,32 @@ mod tests {
         assert_eq!(p, ProviderArg::Gateway);
         assert_eq!(m, "anthropic/claude-sonnet-5-5");
         assert_eq!(e, Some(ReasoningEffort::Medium));
+
+        // `--effort xhigh` and reviewer `--reviewer-effort xhigh` parse cleanly via Clap.
+        let parsed_xhigh = Cli::try_parse_from([
+            "afc",
+            "run",
+            "-m",
+            "gpt-6-astra",
+            "--effort",
+            "xhigh",
+            "--reviewer-provider",
+            "openai",
+            "--reviewer-model",
+            "gpt-6-astra",
+            "--reviewer-effort",
+            "xhigh",
+            "task",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed_xhigh.command,
+            Commands::Run {
+                effort: Some(EffortArg::XHigh),
+                reviewer_effort: Some(EffortArg::XHigh),
+                ..
+            }
+        ));
 
         // Explicit --provider openai overrides WINDSTREAM_API_KEY auto-selection.
         let (p, m, e) = resolve_model_spec_with_env(

@@ -30,6 +30,8 @@ fn cli_run_help_documents_flags_and_has_no_api_key_flag() {
         "--max-steps",
         "--max-tokens",
         "--charter",
+        "xhigh",
+        "[provider/]model[-effort]",
     ] {
         assert!(
             stdout.contains(expected),
@@ -1244,6 +1246,48 @@ fn cli_run_consolidated_model_slug_end_to_end_offline() {
         serde_json::from_str(&oai_reqs.lock().unwrap()[0].2).expect("valid JSON request");
     assert_eq!(req_json["model"], "gpt-6-astra");
     assert_eq!(req_json["reasoning"]["effort"], "high");
+
+    // `-xhigh` slug suffix extracts `effort=xhigh` cleanly without leaving trailing `-x`.
+    let (oai_xhigh_base, oai_xhigh_reqs, oai_xhigh_handle) = spawn_local_http_server(vec![(
+        "200 OK".into(),
+        serde_json::json!({
+            "id": "resp_slug_xhigh_1",
+            "model": "gpt-6-astra",
+            "status": "completed",
+            "output": [{
+                "type": "function_call",
+                "call_id": "c_slug_xhigh",
+                "name": "finish",
+                "arguments": "{\"summary\":\"completed xhigh\",\"verification\":\"checked wire request\",\"changed_files\":[]}"
+            }],
+            "usage": { "input_tokens": 20, "output_tokens": 10 }
+        })
+        .to_string(),
+    )]);
+    let xhigh_out = afc_bin()
+        .env("OPENAI_API_KEY", "sk-stub-slug-key")
+        .args([
+            "run",
+            "--no-keychain",
+            "-m",
+            "gpt-6-astra-xhigh",
+            "--endpoint",
+            &format!("{oai_xhigh_base}/v1/responses"),
+            "-yq",
+            "verify xhigh model slug",
+        ])
+        .output()
+        .expect("run afc -m gpt-6-astra-xhigh");
+    oai_xhigh_handle.join().unwrap();
+    assert!(
+        xhigh_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&xhigh_out.stderr)
+    );
+    let xhigh_json: serde_json::Value =
+        serde_json::from_str(&oai_xhigh_reqs.lock().unwrap()[0].2).expect("valid JSON request");
+    assert_eq!(xhigh_json["model"], "gpt-6-astra");
+    assert_eq!(xhigh_json["reasoning"]["effort"], "xhigh");
 
     // Ambiguous bare model without provider prefix fails closed before network.
     let bad = run_env_cmd()
