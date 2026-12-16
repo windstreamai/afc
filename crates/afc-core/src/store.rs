@@ -170,6 +170,8 @@ pub enum AgentEvent {
         status: RunStatus,
         steps: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        error_code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worktree: Option<WorktreeOutcome>,
@@ -200,6 +202,9 @@ pub struct RunState {
     pub finish: Option<FinishPayload>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<WorktreeOutcome>,
+    /// Stable, machine-readable classification when the run does not reach [`RunStatus::Completed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// Optional gateway-issued Ed25519 run settlement receipt attached when a leased run closes.
@@ -509,6 +514,7 @@ mod tests {
             reviews: Vec::new(),
             finish: None,
             worktree: None,
+            error_code: None,
             error: None,
             run_receipt: Some(receipt),
         };
