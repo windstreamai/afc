@@ -398,33 +398,46 @@ pub fn validate_turn_request(request: &TurnRequest) -> AfcResult<()> {
     validate_history(&request.items)
 }
 
-fn split_vendor_prefix(slug: &str) -> (Option<&'static str>, &str) {
-    let trimmed = slug.trim();
-    if trimmed.len() > 4 && trimmed[..4].eq_ignore_ascii_case("@cf/") {
-        return (Some("@cf"), trimmed);
-    }
-    if let Some((vendor, rest)) = trimmed.split_once('/') {
-        let rest = rest.trim();
-        if !rest.is_empty() {
-            if vendor.eq_ignore_ascii_case("openai") {
-                return (Some("openai"), rest);
-            }
-            if vendor.eq_ignore_ascii_case("anthropic") {
-                return (Some("anthropic"), rest);
-            }
-            if vendor.eq_ignore_ascii_case("google") || vendor.eq_ignore_ascii_case("gemini") {
-                return (Some("google"), rest);
-            }
-        }
-    }
-    (None, trimmed)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ParsedModelIdentity<'a> {
+    family: Option<&'static str>,
+    org: Option<&'a str>,
+    leaf: &'a str,
 }
 
-fn infer_model_vendor_family(slug: &str) -> Option<&'static str> {
-    let (explicit, bare) = split_vendor_prefix(slug);
-    if explicit.is_some() {
-        return explicit;
+fn canonical_cf_org(org: &str) -> &str {
+    if org.eq_ignore_ascii_case("deepseek") || org.eq_ignore_ascii_case("deepseek-ai") {
+        "deepseek-ai"
+    } else if org.eq_ignore_ascii_case("meta") || org.eq_ignore_ascii_case("meta-llama") {
+        "meta"
+    } else if org.eq_ignore_ascii_case("mistral") || org.eq_ignore_ascii_case("mistralai") {
+        "mistralai"
+    } else {
+        org
     }
+}
+
+fn is_known_cf_org(vendor: &str) -> bool {
+    vendor.eq_ignore_ascii_case("deepseek")
+        || vendor.eq_ignore_ascii_case("deepseek-ai")
+        || vendor.eq_ignore_ascii_case("thinkingmachines")
+        || vendor.eq_ignore_ascii_case("meta")
+        || vendor.eq_ignore_ascii_case("meta-llama")
+        || vendor.eq_ignore_ascii_case("mistral")
+        || vendor.eq_ignore_ascii_case("mistralai")
+        || vendor.eq_ignore_ascii_case("qwen")
+        || vendor.eq_ignore_ascii_case("zai-org")
+}
+
+fn canonical_google_leaf(leaf: &str) -> &str {
+    if leaf.eq_ignore_ascii_case("gemini-4-helium") {
+        "gemini-helium"
+    } else {
+        leaf
+    }
+}
+
+fn infer_bare_model_family_and_org(bare: &str) -> (Option<&'static str>, Option<&'static str>) {
     let lower = bare.to_ascii_lowercase();
     if lower.starts_with("gpt-")
         || lower == "o1"
@@ -435,14 +448,103 @@ fn infer_model_vendor_family(slug: &str) -> Option<&'static str> {
         || lower.starts_with("o4-")
         || lower.starts_with("codex-")
     {
-        Some("openai")
+        (Some("openai"), None)
     } else if lower.starts_with("claude-") {
-        Some("anthropic")
+        (Some("anthropic"), None)
     } else if lower.starts_with("gemini-") {
-        Some("google")
+        (Some("google"), None)
+    } else if lower.starts_with("deepseek-") {
+        (Some("cloudflare"), Some("deepseek-ai"))
+    } else if lower.starts_with("inkling-") {
+        (Some("cloudflare"), Some("thinkingmachines"))
+    } else if lower.starts_with("llama-") {
+        (Some("cloudflare"), Some("meta"))
+    } else if lower.starts_with("mistral-") {
+        (Some("cloudflare"), Some("mistralai"))
+    } else if lower.starts_with("qwen") {
+        (Some("cloudflare"), Some("qwen"))
+    } else if lower.starts_with("glm-") {
+        (Some("cloudflare"), Some("zai-org"))
+    } else {
+        (None, None)
+    }
+}
+
+fn parse_model_identity(slug: &str) -> ParsedModelIdentity<'_> {
+    let trimmed = slug.trim();
+    let cf_rest = if trimmed.len() > 4 && trimmed[..4].eq_ignore_ascii_case("@cf/") {
+        Some(trimmed[4..].trim())
+    } else if trimmed.len() > 11 && trimmed[..11].eq_ignore_ascii_case("cloudflare/") {
+        Some(trimmed[11..].trim())
     } else {
         None
+    };
+    if let Some(rest) = cf_rest {
+        if let Some((org_raw, leaf_raw)) = rest.split_once('/') {
+            let org = org_raw.trim();
+            let leaf = leaf_raw.trim();
+            if !org.is_empty() && !leaf.is_empty() && !leaf.contains('/') {
+                return ParsedModelIdentity {
+                    family: Some("cloudflare"),
+                    org: Some(org),
+                    leaf,
+                };
+            }
+        }
+        return ParsedModelIdentity {
+            family: Some("cloudflare"),
+            org: Some("@cf"),
+            leaf: trimmed,
+        };
     }
+
+    if let Some((vendor_raw, rest_raw)) = trimmed.split_once('/') {
+        let vendor = vendor_raw.trim();
+        let rest = rest_raw.trim();
+        if !vendor.is_empty() && !rest.is_empty() && !rest.contains('/') {
+            if vendor.eq_ignore_ascii_case("openai") {
+                return ParsedModelIdentity {
+                    family: Some("openai"),
+                    org: None,
+                    leaf: rest,
+                };
+            }
+            if vendor.eq_ignore_ascii_case("anthropic") {
+                return ParsedModelIdentity {
+                    family: Some("anthropic"),
+                    org: None,
+                    leaf: rest,
+                };
+            }
+            if vendor.eq_ignore_ascii_case("google") || vendor.eq_ignore_ascii_case("gemini") {
+                return ParsedModelIdentity {
+                    family: Some("google"),
+                    org: None,
+                    leaf: canonical_google_leaf(rest),
+                };
+            }
+            if is_known_cf_org(vendor) {
+                return ParsedModelIdentity {
+                    family: Some("cloudflare"),
+                    org: Some(vendor),
+                    leaf: rest,
+                };
+            }
+            return ParsedModelIdentity {
+                family: None,
+                org: Some(vendor),
+                leaf: rest,
+            };
+        }
+    }
+
+    let (family, org) = infer_bare_model_family_and_org(trimmed);
+    let leaf = if family == Some("google") {
+        canonical_google_leaf(trimmed)
+    } else {
+        trimmed
+    };
+    ParsedModelIdentity { family, org, leaf }
 }
 
 fn is_snapshot_suffix(suffix: &str) -> bool {
@@ -474,8 +576,9 @@ fn is_snapshot_suffix(suffix: &str) -> bool {
 }
 
 /// Fail-closed model confirmation matcher supporting `<vendor>/<model>` gateway slugs
-/// (`openai/*`, `anthropic/*`, `google/*`, `@cf/*`) against dated or numeric upstream
-/// `confirmed_model` snapshots while rejecting cross-family or cross-tier substitutions.
+/// (`openai/*`, `anthropic/*`, `google/*`, `@cf/<org>/*`, and open-weight org/bare aliases)
+/// against canonical or dated/numeric upstream `confirmed_model` snapshots while rejecting
+/// cross-family, cross-organization, or cross-tier substitutions.
 pub fn models_match(requested: &str, confirmed: &str) -> bool {
     let req_raw = requested.trim();
     let act_raw = confirmed.trim();
@@ -486,24 +589,30 @@ pub fn models_match(requested: &str, confirmed: &str) -> bool {
         return true;
     }
 
-    let req_family = infer_model_vendor_family(req_raw);
-    let act_family = infer_model_vendor_family(act_raw);
-    if let (Some(rf), Some(af)) = (req_family, act_family)
+    let req = parse_model_identity(req_raw);
+    let act = parse_model_identity(act_raw);
+    if let (Some(rf), Some(af)) = (req.family, act.family)
         && rf != af
     {
         return false;
     }
-    if req_family == Some("@cf") && act_family != Some("@cf") {
+    if let (Some(ro), Some(ao)) = (req.org, act.org)
+        && !canonical_cf_org(ro).eq_ignore_ascii_case(canonical_cf_org(ao))
+    {
+        return false;
+    }
+    if req.org.is_none() && act.org.is_some() && act.family != Some("cloudflare") {
+        return false;
+    }
+    if act.org.is_none() && req.org.is_some() && req.family != Some("cloudflare") {
         return false;
     }
 
-    let (_, req_base) = split_vendor_prefix(req_raw);
-    let (_, act_base) = split_vendor_prefix(act_raw);
-    if req_base == act_base {
+    if req.leaf == act.leaf {
         return true;
     }
 
-    let Some(rest) = act_base.strip_prefix(req_base) else {
+    let Some(rest) = act.leaf.strip_prefix(req.leaf) else {
         return false;
     };
     let Some(suffix) = rest.strip_prefix('-') else {
@@ -623,10 +732,58 @@ mod tests {
             "anthropic/claude-sonnet-5-5",
             "anthropic/claude-sonnet-5-5-20260514"
         ));
+        assert!(models_match(
+            "anthropic/claude-opus-5-6",
+            "claude-opus-5-6-20261220"
+        ));
+        assert!(models_match(
+            "anthropic/claude-sonnet-5-6",
+            "claude-sonnet-5-6"
+        ));
         assert!(models_match("google/gemini-4-neon", "gemini-4-neon-001"));
+        assert!(models_match("google/gemini-helium", "gemini-helium-001"));
+        assert!(models_match("gemini-4-helium", "google/gemini-helium"));
+        assert!(models_match(
+            "google/gemini-4-helium",
+            "google/gemini-helium"
+        ));
         assert!(models_match(
             "google/gemini-2.5-pro",
             "google/gemini-2.5-pro-002-1"
+        ));
+        // Cloudflare Workers AI `@cf/<org>/<leaf>` against bare `<leaf>`, `<org>/<leaf>`,
+        // normalized org aliases (`deepseek/*` <-> `@cf/deepseek-ai/*`), and snapshot suffixes.
+        assert!(models_match(
+            "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+            "deepseek-v4.1-flash-1214"
+        ));
+        assert!(models_match(
+            "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+            "deepseek-ai/deepseek-v4.1-flash-1214"
+        ));
+        assert!(models_match(
+            "deepseek/deepseek-v4.1-flash-1214",
+            "@cf/deepseek-ai/deepseek-v4.1-flash-1214"
+        ));
+        assert!(models_match(
+            "deepseek-v4.1-flash-1214",
+            "@cf/deepseek-ai/deepseek-v4.1-flash-1214"
+        ));
+        assert!(models_match(
+            "@cf/thinkingmachines/inkling-2-small",
+            "inkling-2-small"
+        ));
+        assert!(models_match(
+            "@cf/thinkingmachines/inkling-2-small",
+            "thinkingmachines/inkling-2-small-20261226"
+        ));
+        assert!(models_match(
+            "thinkingmachines/inkling-2-small",
+            "@cf/thinkingmachines/inkling-2-small"
+        ));
+        assert!(models_match(
+            "inkling-2-small",
+            "@cf/thinkingmachines/inkling-2-small"
         ));
         assert!(models_match(
             "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
@@ -636,8 +793,12 @@ mod tests {
             "@cf/meta/llama-3.3-70b-instruct",
             "@cf/meta/llama-3.3-70b-instruct-20260514"
         ));
+        assert!(models_match(
+            "@cf/meta/llama-3.3-70b-instruct",
+            "meta/llama-3.3-70b-instruct"
+        ));
 
-        // Fail-closed rejections: cross-tier, cross-family, preview/lite suffixes, empty.
+        // Fail-closed rejections: cross-tier, cross-family, cross-org, preview/lite suffixes, empty.
         assert!(!models_match("openai/gpt-6.1-sol", "gpt-6.1-sol-mini"));
         assert!(!models_match("openai/gpt-6.1-sol", "gpt-5-mini-2026-08-15"));
         assert!(!models_match(
@@ -650,9 +811,26 @@ mod tests {
             "claude-sonnet-5-5-20260514"
         ));
         assert!(!models_match(
-            "@cf/meta/llama-3.3-70b-instruct",
-            "meta/llama-3.3-70b-instruct"
+            "openai/deepseek-v4.1-flash-1214",
+            "deepseek-v4.1-flash-1214"
         ));
+        assert!(!models_match(
+            "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+            "@cf/meta/deepseek-v4.1-flash-1214"
+        ));
+        assert!(!models_match(
+            "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+            "deepseek-v4.1-flash-1017"
+        ));
+        assert!(!models_match(
+            "@cf/thinkingmachines/inkling-2-small",
+            "inkling-2-large"
+        ));
+        assert!(!models_match(
+            "@cf/thinkingmachines/inkling-2-small",
+            "inkling-2-small-lite"
+        ));
+        assert!(!models_match("openai/custom-model", "acme/custom-model"));
         assert!(!models_match("", "gpt-6.1-sol"));
         assert!(!models_match("gpt-6.1-sol", ""));
     }
