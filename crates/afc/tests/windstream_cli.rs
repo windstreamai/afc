@@ -158,7 +158,7 @@ async fn afc_run_windstream_auto_selects_and_seals_unified_run_and_sandbox_recei
                     assert_eq!(payload["workload_id"], "wl-ws-e2e-1");
                     assert_eq!(payload["model"], "openai/gpt-6.1-sol");
                     assert_eq!(payload["max_steps"], 2);
-                    assert_eq!(payload["max_output_tokens"], 8192);
+                    assert_eq!(payload["max_output_tokens"], 32_768);
 
                     write_json_response(
                         &mut stream,

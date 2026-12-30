@@ -155,7 +155,7 @@ impl Default for TurnHandlerConfig {
     fn default() -> Self {
         Self {
             max_request_bytes: DEFAULT_GATEWAY_MAX_REQUEST_BYTES,
-            max_output_tokens_limit: 16_384,
+            max_output_tokens_limit: 32_768,
             session_id_policy: SessionIdPolicy::default(),
         }
     }

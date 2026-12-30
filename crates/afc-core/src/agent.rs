@@ -421,7 +421,7 @@ impl std::fmt::Debug for AgentOptions {
 }
 
 impl AgentOptions {
-    /// Creates options with sensible defaults (`max_steps = 20`, `enforce_final_step_finish = true`).
+    /// Creates options with sensible defaults (`max_steps = 50`, `enforce_final_step_finish = true`).
     pub fn new(
         task: impl Into<String>,
         cwd: impl Into<String>,
@@ -433,7 +433,7 @@ impl AgentOptions {
             cwd: cwd.into(),
             model: model.into(),
             channels,
-            max_steps: 20,
+            max_steps: 50,
             max_output_tokens: None,
             reasoning_effort: None,
             charter_receipt: None,

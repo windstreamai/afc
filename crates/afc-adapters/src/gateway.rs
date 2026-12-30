@@ -30,7 +30,15 @@ use crate::transport::{
 /// Default request envelope UTF-8 byte ceiling (configurable via [`GatewayConfig`]).
 pub const DEFAULT_GATEWAY_MAX_REQUEST_BYTES: usize = 512 * 1024;
 /// Default max output tokens requested when `TurnRequest::max_output_tokens` is omitted.
-pub const DEFAULT_GATEWAY_MAX_OUTPUT_TOKENS: u32 = 8_192;
+pub const DEFAULT_GATEWAY_MAX_OUTPUT_TOKENS: u32 = 16_384;
+/// Effort-scaled single-turn output token ceiling (`high`/`xhigh` share output budget with reasoning).
+#[must_use]
+pub const fn gateway_max_output_tokens_for_effort(effort: Option<ReasoningEffort>) -> u32 {
+    match effort {
+        Some(ReasoningEffort::High | ReasoningEffort::XHigh) => 32_768,
+        _ => DEFAULT_GATEWAY_MAX_OUTPUT_TOKENS,
+    }
+}
 /// Default gateway HTTP timeout.
 pub const DEFAULT_GATEWAY_TIMEOUT: Duration = Duration::from_secs(120);
 

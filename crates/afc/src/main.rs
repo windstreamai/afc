@@ -202,8 +202,8 @@ enum Commands {
             conflicts_with_all = ["exec_cmd", "exec_endpoint", "worktree", "read_only", "allow_paths"]
         )]
         sandbox_provider: Option<String>,
-        /// Maximum agent turns.
-        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
+        /// Maximum agent turns (runaway-loop backstop).
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..))]
         max_steps: u32,
         /// Maximum total tokens across turns.
         #[arg(
@@ -1115,8 +1115,8 @@ async fn run_live(
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| format!("afc-lease-{}", uuid::Uuid::new_v4()));
-            let lease_max_output_tokens =
-                max_output_tokens.unwrap_or(afc::adapters::DEFAULT_GATEWAY_MAX_OUTPUT_TOKENS);
+            let lease_max_output_tokens = max_output_tokens
+                .unwrap_or_else(|| afc::adapters::gateway_max_output_tokens_for_effort(effort));
 
             let admitted = lease_client
                 .open_run(&OpenRunLeaseRequest {
