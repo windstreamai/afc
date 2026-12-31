@@ -31,11 +31,15 @@ use crate::transport::{
 pub const DEFAULT_GATEWAY_MAX_REQUEST_BYTES: usize = 512 * 1024;
 /// Default max output tokens requested when `TurnRequest::max_output_tokens` is omitted.
 pub const DEFAULT_GATEWAY_MAX_OUTPUT_TOKENS: u32 = 16_384;
+/// Effort-scaled max output tokens for `high`/`xhigh` turns (and `TurnHandlerConfig` default limit).
+pub const DEFAULT_GATEWAY_HIGH_EFFORT_MAX_OUTPUT_TOKENS: u32 = 32_768;
 /// Effort-scaled single-turn output token ceiling (`high`/`xhigh` share output budget with reasoning).
 #[must_use]
 pub const fn gateway_max_output_tokens_for_effort(effort: Option<ReasoningEffort>) -> u32 {
     match effort {
-        Some(ReasoningEffort::High | ReasoningEffort::XHigh) => 32_768,
+        Some(ReasoningEffort::High | ReasoningEffort::XHigh) => {
+            DEFAULT_GATEWAY_HIGH_EFFORT_MAX_OUTPUT_TOKENS
+        }
         _ => DEFAULT_GATEWAY_MAX_OUTPUT_TOKENS,
     }
 }
@@ -544,9 +548,13 @@ impl GatewayAdapter {
             }
         }
 
-        let max_output_tokens = request
-            .max_output_tokens
-            .unwrap_or(self.config.default_max_output_tokens);
+        let max_output_tokens = request.max_output_tokens.unwrap_or_else(|| {
+            if self.config.default_max_output_tokens == DEFAULT_GATEWAY_MAX_OUTPUT_TOKENS {
+                gateway_max_output_tokens_for_effort(request.reasoning_effort)
+            } else {
+                self.config.default_max_output_tokens
+            }
+        });
         if max_output_tokens == 0 {
             return Err(AfcError::InvalidProtocol(
                 "max_output_tokens must be greater than 0".to_string(),

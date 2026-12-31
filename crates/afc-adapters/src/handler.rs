@@ -23,8 +23,8 @@ use afc_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::gateway::{
-    DEFAULT_GATEWAY_MAX_REQUEST_BYTES, GatewayErrorBody, GatewayTurnRequest, GatewayTurnResponse,
-    SessionIdPolicy,
+    DEFAULT_GATEWAY_HIGH_EFFORT_MAX_OUTPUT_TOKENS, DEFAULT_GATEWAY_MAX_REQUEST_BYTES,
+    GatewayErrorBody, GatewayTurnRequest, GatewayTurnResponse, SessionIdPolicy,
 };
 use crate::transport::{BoxFuture, HttpRequest, HttpResponse, HttpTransport, TransportError};
 
@@ -155,7 +155,7 @@ impl Default for TurnHandlerConfig {
     fn default() -> Self {
         Self {
             max_request_bytes: DEFAULT_GATEWAY_MAX_REQUEST_BYTES,
-            max_output_tokens_limit: 32_768,
+            max_output_tokens_limit: DEFAULT_GATEWAY_HIGH_EFFORT_MAX_OUTPUT_TOKENS,
             session_id_policy: SessionIdPolicy::default(),
         }
     }

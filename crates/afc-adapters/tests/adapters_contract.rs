@@ -4,12 +4,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use afc_adapters::{
-    Authenticator, BoxFuture, CallerAuthority, CharterResolver, EndpointPolicy, FixtureAdapter,
-    FixtureTurn, GatewayAdapter, GatewayConfig, GatewayErrorBody, HandlerTransport, HttpRequest,
-    HttpResponse, HttpTransport, ModelCompleter, ModelCompletionInput, ModelCompletionOutput,
-    OPENAI_PROVIDER_ID, OpenAiConfig, OpenAiResponsesAdapter, OpenAiWireOptions, SessionIdPolicy,
-    TransportError, TurnHandler, TurnHandlerConfig, UsageRecorder, decode_responses_response,
-    encode_responses_request,
+    Authenticator, BoxFuture, CallerAuthority, CharterResolver,
+    DEFAULT_GATEWAY_HIGH_EFFORT_MAX_OUTPUT_TOKENS, DEFAULT_GATEWAY_MAX_OUTPUT_TOKENS,
+    EndpointPolicy, FixtureAdapter, FixtureTurn, GatewayAdapter, GatewayConfig, GatewayErrorBody,
+    HandlerTransport, HttpRequest, HttpResponse, HttpTransport, ModelCompleter,
+    ModelCompletionInput, ModelCompletionOutput, OPENAI_PROVIDER_ID, OpenAiConfig,
+    OpenAiResponsesAdapter, OpenAiWireOptions, SessionIdPolicy, TransportError, TurnHandler,
+    TurnHandlerConfig, UsageRecorder, decode_responses_response, encode_responses_request,
+    gateway_max_output_tokens_for_effort,
 };
 use afc_charter::{CharterAuthorityMode, CharterReceipt, CharterSpec};
 use afc_core::{
@@ -1408,4 +1410,67 @@ async fn gateway_adapter_preserves_usage_via_rejected_response_on_200_validation
     );
     assert_eq!(response.usage.unwrap().total_tokens, Some(2448));
     assert!(matches!(*source, AfcError::IncompleteResponse { .. }));
+}
+
+#[test]
+fn gateway_adapter_scales_omitted_max_output_tokens_by_effort_and_respects_overrides() {
+    let default_cfg = GatewayConfig::new(
+        "https://gateway.acme.example/v1/turns",
+        EndpointPolicy::https_hosts(["gateway.acme.example"]),
+        "tok-123",
+        "sess-effort-scale",
+    );
+    let adapter = GatewayAdapter::new(default_cfg).unwrap();
+
+    for (effort, expected) in [
+        (None, DEFAULT_GATEWAY_MAX_OUTPUT_TOKENS),
+        (
+            Some(ReasoningEffort::Low),
+            DEFAULT_GATEWAY_MAX_OUTPUT_TOKENS,
+        ),
+        (
+            Some(ReasoningEffort::Medium),
+            DEFAULT_GATEWAY_MAX_OUTPUT_TOKENS,
+        ),
+        (
+            Some(ReasoningEffort::High),
+            DEFAULT_GATEWAY_HIGH_EFFORT_MAX_OUTPUT_TOKENS,
+        ),
+        (
+            Some(ReasoningEffort::XHigh),
+            DEFAULT_GATEWAY_HIGH_EFFORT_MAX_OUTPUT_TOKENS,
+        ),
+    ] {
+        let mut req = sample_request("model-alpha", None, effort);
+        req.max_output_tokens = None;
+        let wire: Value = serde_json::from_slice(&adapter.encode_envelope(&req).unwrap()).unwrap();
+        assert_eq!(wire["max_output_tokens"], expected, "effort={effort:?}");
+    }
+
+    // Explicit per-request max_output_tokens wins even on XHigh.
+    let explicit_req = sample_request("model-alpha", None, Some(ReasoningEffort::XHigh));
+    let wire: Value =
+        serde_json::from_slice(&adapter.encode_envelope(&explicit_req).unwrap()).unwrap();
+    assert_eq!(wire["max_output_tokens"], 2048);
+
+    // Explicit config override wins when customized away from the default.
+    let custom_cfg = GatewayConfig::new(
+        "https://gateway.acme.example/v1/turns",
+        EndpointPolicy::https_hosts(["gateway.acme.example"]),
+        "tok-123",
+        "sess-effort-custom",
+    )
+    .with_default_max_output_tokens(4096);
+    let custom_adapter = GatewayAdapter::new(custom_cfg).unwrap();
+    let mut high_req = sample_request("model-alpha", None, Some(ReasoningEffort::High));
+    high_req.max_output_tokens = None;
+    let wire: Value =
+        serde_json::from_slice(&custom_adapter.encode_envelope(&high_req).unwrap()).unwrap();
+    assert_eq!(wire["max_output_tokens"], 4096);
+
+    // Handler default limit must admit the highest effort-scaled gateway request.
+    assert!(
+        TurnHandlerConfig::default().max_output_tokens_limit
+            >= gateway_max_output_tokens_for_effort(Some(ReasoningEffort::XHigh))
+    );
 }

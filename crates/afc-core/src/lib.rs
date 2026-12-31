@@ -33,8 +33,9 @@ pub use async_trait::async_trait;
 
 pub use agent::{
     AdvisoryReviewer, AgentEffects, AgentOptions, AlwaysApprove, AlwaysDeny, ApprovalGate,
-    BoardAttachment, CollectingEventSink, CommandExecutor, DEFAULT_TEARDOWN_TIMEOUT, EventSink,
-    ModelClient, NoopEventSink, RunControl, TurnReceiptObserver, run_code_agent, teardown_executor,
+    BoardAttachment, CollectingEventSink, CommandExecutor, DEFAULT_MAX_STEPS,
+    DEFAULT_TEARDOWN_TIMEOUT, EventSink, ModelClient, NoopEventSink, RunControl,
+    TurnReceiptObserver, run_code_agent, teardown_executor,
 };
 pub use approval::PromptApprovalGate;
 pub use board::{

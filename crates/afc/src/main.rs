@@ -203,7 +203,7 @@ enum Commands {
         )]
         sandbox_provider: Option<String>,
         /// Maximum agent turns (runaway-loop backstop).
-        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..))]
+        #[arg(long, default_value_t = afc::core::DEFAULT_MAX_STEPS, value_parser = clap::value_parser!(u32).range(1..))]
         max_steps: u32,
         /// Maximum total tokens across turns.
         #[arg(
