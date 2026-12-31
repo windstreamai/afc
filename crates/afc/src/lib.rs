@@ -193,7 +193,7 @@ impl CodeSpaceRunner {
             extra_protocol_note: None,
             redactor: SecretRedactor::new(),
             max_exec_timeout: afc_core::DEFAULT_MAX_EXEC_TIMEOUT,
-            max_steps: 20,
+            max_steps: afc_core::DEFAULT_MAX_STEPS,
             max_output_tokens: None,
             max_total_tokens: None,
             receipt_observer: None,
